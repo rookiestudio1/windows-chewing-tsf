@@ -162,6 +162,14 @@ impl Default for ChewingTsfConfig {
 
 impl Config {
     pub fn grant_sandbox_access(&self) {
+        // 封裝版（MSIX）應用程式（例如 Windows Terminal、Claude Desktop）對 HKCU\Software
+        // 有登錄檔虛擬化：只要以寫入意圖開啟機碼（包含修改 ACL），系統就會在套件私有的
+        // 登錄檔中複製一份機碼，之後這個程序永遠只讀得到那份過期的快照，讀不到使用者
+        // 後來在設定程式中的變更（預設英文、Ctrl+Space 行為等都會失效）。
+        // 這類程序也不需要（AppContainer 程序也無法）修改 ACL，授權交給一般程序完成即可。
+        if has_package_identity() {
+            return;
+        }
         // AppContainer app, like the SearchHost.exe powering the start menu search bar
         // needs this to access the settings.
         if let Err(error) = grant_app_container_access(
@@ -548,6 +556,17 @@ impl Display for KeybindValue {
         }
         Ok(())
     }
+}
+
+/// 目前的程序是否具有套件身分（封裝版應用程式）
+fn has_package_identity() -> bool {
+    use windows::Win32::{
+        Foundation::APPMODEL_ERROR_NO_PACKAGE, Storage::Packaging::Appx::GetCurrentPackageFullName,
+    };
+    let mut len = 0u32;
+    // 沒有套件身分時回傳 APPMODEL_ERROR_NO_PACKAGE；有的話因緩衝區為空會回傳 ERROR_INSUFFICIENT_BUFFER
+    let rc = unsafe { GetCurrentPackageFullName(&mut len, None) };
+    rc != APPMODEL_ERROR_NO_PACKAGE
 }
 
 pub fn grant_app_container_access(
