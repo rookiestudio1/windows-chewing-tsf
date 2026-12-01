@@ -301,12 +301,13 @@ impl ChewingTextService {
             pending_lang_mode_change: Cell::new(false),
         };
 
-        if let Err(error) = cts.init_openclose(tid) {
-            error!("unable to initialize openclose: {error:#}");
-        }
-
+        // 必須先初始化中英文模式，init_openclose 才能依預設模式設定初始值
         if let Err(error) = cts.init_chewing_context() {
             error!("unable to initialize chewing: {error:#}");
+        }
+
+        if let Err(error) = cts.init_openclose(tid) {
+            error!("unable to initialize openclose: {error:#}");
         }
 
         chewing_tip_core::update::check_for_update();
@@ -883,9 +884,21 @@ impl ChewingTextService {
             && !self.pending_lang_mode_change.take()
             && self.has_focus
         {
-            // Compartment change is caused by Ctrl+Space shortcut, starting
-            // a sync_lang_mode cycle.
-            self.toggle_keyboard_openclose();
+            // 啟用「同步中英文模式與輸入法開關」時，Ctrl+Space 的行為比照微軟注音：
+            // 只在中文與英文之間切換，不會進入「關閉」狀態。
+            // 直接依 compartment 的值決定模式（1 = 中文、0 = 英文），重複通知也不會翻回去。
+            let compartment_mgr: ITfCompartmentMgr = self.thread_mgr.cast()?;
+            let value = unsafe {
+                compartment_mgr
+                    .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?
+                    .GetValue()?
+            };
+            let is_open = i32::try_from(&value).map(|v| v != 0).unwrap_or(true);
+            self.lang_mode.set(if is_open {
+                TsfLangMode::Chinese
+            } else {
+                TsfLangMode::English
+            });
             self.sync_lang_mode(false)?;
         }
         Ok(())
@@ -1348,7 +1361,16 @@ impl ChewingTextService {
             let compartment =
                 compartment_mgr.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
             let _ = compartment.GetValue()?;
-            let _ = compartment.SetValue(tid, &1i32.into());
+            // 同步模式下，初始值必須與目前的中英文模式一致（預設英文時為 0），
+            // 否則第一次按 Ctrl+Space 會因為值沒有變化而看起來沒有反應。
+            let initial: i32 = if self.cfg.chewing_tsf.sync_lang_mode_openclose
+                && matches!(self.lang_mode.get(), TsfLangMode::English)
+            {
+                0
+            } else {
+                1
+            };
+            let _ = compartment.SetValue(tid, &initial.into());
         }
         Ok(())
     }
