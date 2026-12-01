@@ -76,6 +76,20 @@ unsafe fn fldcw(cw: u16) {
     }
 }
 
+/// 清除 x87 的例外旗標與待處理的例外（不會等待）
+///
+/// 宿主程式（例如 Delphi 程式）可能解除遮罩了 x87 例外，並在上一次浮點運算後
+/// 留下尚未送出的例外。x87 的例外會在下一個「會等待」的指令（如 fldcw）才觸發，
+/// 若在 TSF 的回呼中觸發，Windows 會回報 0xC000041D 並使程序崩潰。
+/// 因此在變更控制字之前，必須先用不會等待的 fnclex 清掉它。
+#[cfg(target_arch = "x86")]
+#[inline]
+unsafe fn fnclex() {
+    unsafe {
+        asm!("fnclex");
+    }
+}
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const MXCSR_RUST_DEFAULT: u32 = 0x1F80;
 
@@ -115,6 +129,8 @@ impl FpGuard {
     #[inline]
     pub fn enter() -> Self {
         let saved_cw = unsafe { fnstcw() };
+        // fldcw 會觸發宿主留下的待處理例外，先清除
+        unsafe { fnclex() };
         // 0x027F: extended precision, round-to-nearest, all exceptions masked
         unsafe { fldcw(0x027F) };
 
@@ -132,6 +148,9 @@ impl Drop for FpGuard {
     #[inline]
     fn drop(&mut self) {
         unsafe {
+            // 還原成宿主的控制字前先清除旗標，避免我們運算留下的旗標
+            // 在宿主解除遮罩的例外下被觸發
+            fnclex();
             fldcw(self.saved_cw);
             ldmxcsr(self.saved_mxcsr);
         }
