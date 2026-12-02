@@ -18,39 +18,46 @@ let
       ];
     }
   );
-in
-craneLib.buildPackage {
-  inherit version;
-  pname = "chewing-tip";
-  strictDeps = true;
-  CHEWING_BUILD_TYPE = if nightly then "development" else "stable";
-  RUSTFLAGS = "-Ctarget-feature=+crt-static";
-  CARGO_BUILD_TARGET = target;
-  TARGET_CC = "${llvmMingw}/bin/clang";
-  RC = "${llvmMingw}/bin/llvm-rc";
-  src = fs.toSource {
-    root = ../.;
-    fileset = fs.unions [
-      ../Cargo.lock
-      ../Cargo.toml
-      ../crates
-      ../tip
-      ../xtask
+  commonArgs = {
+    pname = "chewing-tip";
+    strictDeps = true;
+    CHEWING_BUILD_TYPE = if nightly then "development" else "stable";
+    RUSTFLAGS = "-Ctarget-feature=+crt-static";
+    CARGO_BUILD_TARGET = target;
+    TARGET_CC = "${llvmMingw}/bin/clang";
+    RC = "${llvmMingw}/bin/llvm-rc";
+    src = fs.toSource {
+      root = ../.;
+      fileset = fs.unions [
+        ../Cargo.lock
+        ../Cargo.toml
+        ../crates
+        ../tip
+        ../xtask
+      ];
+    };
+    cargoVendorDir = craneLib.vendorCargoDeps {
+      outputHashes = {
+        "git+https://codeberg.org/chewing/libchewing.git#6f6d0f33d13e37f9dccf89bf72a6fa59b8904c67" =
+          "sha256-WVhr4fqU1cSP0H0ToGndylVWX/V0/kHAs//9Uxu24+Q=";
+      };
+      cargoLock = ../Cargo.lock;
+    };
+    nativeBuildInputs = [
+      llvmMingw
     ];
+    cargoBuildExtraArgs =
+      if target == "x86_64-pc-windows-gnullvm" then "-p chewing_tip -p tsfreg" else "-p chewing_tip";
+    doNotPostBuildInstallCargoBinaries = true;
+    doCheck = false;
+    installPhaseCommand = ''
+      mkdir $out
+      cp target/${target}/release/{*.dll,*.exe} $out/
+    '';
   };
-  cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = ../Cargo.lock; };
-  nativeBuildInputs = [
-    llvmMingw
-  ];
-  cargoBuildExtraArgs =
-    if target == "x86_64-pc-windows-gnullvm" then
-      "-p chewing_tip -p tsfreg"
-    else
-      "-p chewing_tip";
-  doNotPostBuildInstallCargoBinaries = true;
-  doCheck = false;
-  installPhaseCommand = ''
-    mkdir $out
-    cp target/${target}/release/{*.dll,*.exe} $out/
-  '';
+  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+in
+craneLib.buildPackage commonArgs // {
+  inherit cargoArtifacts;
+  inherit version;
 }

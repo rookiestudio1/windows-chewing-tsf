@@ -3,13 +3,13 @@
 
 use std::{fmt::Display, ptr::null_mut, str::FromStr, time::SystemTime};
 
-use chewing::path::SearchPath;
+use chewing::SearchPath;
 use log::error;
 use scoped_error::{expect_error, expect_error_fn, impl_context_error};
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
-        Foundation::{HLOCAL, LocalFree},
+        Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER, HLOCAL, LocalFree},
         Security::{
             ACL, ACL_REVISION, AddMandatoryAce, AllocateAndInitializeSid,
             Authorization::{
@@ -21,7 +21,10 @@ use windows::{
             PSECURITY_DESCRIPTOR, PSID, SECURITY_APP_PACKAGE_AUTHORITY,
             SECURITY_MANDATORY_LABEL_AUTHORITY, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         },
-        Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE},
+        Storage::{
+            FileSystem::{DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE},
+            Packaging::Appx::GetCurrentPackageFullName,
+        },
         System::{
             Registry::{KEY_READ, KEY_WOW64_64KEY},
             SystemServices::{
@@ -34,6 +37,22 @@ use windows::{
     core::{HSTRING, PCWSTR, PWSTR, Param, w},
 };
 use windows_registry::{CURRENT_USER, Key};
+
+// Writing to registry in a MSIX app container will cause a private
+// copy of the HKCU hive to be created. That leads to stale config
+// value so we must skip any config update while in a MSIX container.
+pub fn in_msix() -> bool {
+    let mut length = 0;
+    let res = unsafe { GetCurrentPackageFullName(&mut length, None) };
+    if res == ERROR_INSUFFICIENT_BUFFER {
+        return true;
+    }
+    if res == APPMODEL_ERROR_NO_PACKAGE {
+        return false;
+    }
+    // fail safe
+    true
+}
 
 #[derive(Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Config {
@@ -61,6 +80,8 @@ pub struct ChewingTsfConfig {
     pub easy_symbols_with_shift: bool,
     pub easy_symbols_with_shift_ctrl: bool,
     pub auto_wrap_cursor: bool,
+    pub keep_invalid_zhuyin: bool,
+    pub beep_on_error: bool,
     pub cursor_cand_list: bool,
     pub sort_candidates_by_frequency: bool,
     pub show_cand_with_space_key: bool,
@@ -112,6 +133,8 @@ impl Default for ChewingTsfConfig {
             add_phrase_forward: true,
             phrase_choice_rearward: false,
             auto_wrap_cursor: false,
+            keep_invalid_zhuyin: false,
+            beep_on_error: false,
             easy_symbols_with_shift: true,
             easy_symbols_with_shift_ctrl: false,
             cursor_cand_list: true,
@@ -161,13 +184,9 @@ impl Default for ChewingTsfConfig {
 }
 
 impl Config {
-    pub fn grant_sandbox_access(&self) {
-        // 封裝版（MSIX）應用程式（例如 Windows Terminal、Claude Desktop）對 HKCU\Software
-        // 有登錄檔虛擬化：只要以寫入意圖開啟機碼（包含修改 ACL），系統就會在套件私有的
-        // 登錄檔中複製一份機碼，之後這個程序永遠只讀得到那份過期的快照，讀不到使用者
-        // 後來在設定程式中的變更（預設英文、Ctrl+Space 行為等都會失效）。
-        // 這類程序也不需要（AppContainer 程序也無法）修改 ACL，授權交給一般程序完成即可。
-        if has_package_identity() {
+    pub fn grant_sandbox_access() {
+        if in_msix() {
+            error!("skip grant sandbox access because we are in a MSIX container");
             return;
         }
         // AppContainer app, like the SearchHost.exe powering the start menu search bar
@@ -264,6 +283,12 @@ impl Config {
             }
             if let Ok(value) = reg_get_bool(&key, "AutoWrapCursor") {
                 cfg.auto_wrap_cursor = value;
+            }
+            if let Ok(value) = reg_get_bool(&key, "KeepInvalidZhuyin") {
+                cfg.keep_invalid_zhuyin = value;
+            }
+            if let Ok(value) = reg_get_bool(&key, "BeepOnError") {
+                cfg.beep_on_error = value;
             }
             if let Ok(value) = reg_get_i32(&key, "DefFontSize") {
                 cfg.font_size = value;
@@ -373,6 +398,11 @@ impl Config {
         })
     }
     pub fn save_reg(&self) {
+        if in_msix() {
+            error!("skip save_reg because we are in a MSIX container");
+            return;
+        }
+
         let chewing_tsf = &self.chewing_tsf;
 
         let Ok(key) = CURRENT_USER
@@ -439,6 +469,8 @@ impl Config {
             chewing_tsf.advance_after_selection,
         );
         let _ = reg_set_bool(&key, "AutoWrapCursor", chewing_tsf.auto_wrap_cursor);
+        let _ = reg_set_bool(&key, "KeepInvalidZhuyin", chewing_tsf.keep_invalid_zhuyin);
+        let _ = reg_set_bool(&key, "BeepOnError", chewing_tsf.beep_on_error);
         let _ = reg_set_i32(&key, "DefFontSize", chewing_tsf.font_size);
         let _ = key.set_string("DefFontFamily", &chewing_tsf.font_family);
         let _ = key.set_string("DefFontFgColor", &chewing_tsf.font_fg_color);
@@ -556,17 +588,6 @@ impl Display for KeybindValue {
         }
         Ok(())
     }
-}
-
-/// 目前的程序是否具有套件身分（封裝版應用程式）
-fn has_package_identity() -> bool {
-    use windows::Win32::{
-        Foundation::APPMODEL_ERROR_NO_PACKAGE, Storage::Packaging::Appx::GetCurrentPackageFullName,
-    };
-    let mut len = 0u32;
-    // 沒有套件身分時回傳 APPMODEL_ERROR_NO_PACKAGE；有的話因緩衝區為空會回傳 ERROR_INSUFFICIENT_BUFFER
-    let rc = unsafe { GetCurrentPackageFullName(&mut len, None) };
-    rc != APPMODEL_ERROR_NO_PACKAGE
 }
 
 pub fn grant_app_container_access(

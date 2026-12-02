@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use chewing::editor::zhuyin_layout::{self, KeyboardLayoutCompat, SyllableEditor};
 use chewing::editor::{
-    BasicEditor, CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, LanguageMode,
+    CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, LanguageMode,
     UserPhraseAddDirection,
 };
 use chewing::input::keycode::Keycode;
@@ -28,6 +28,7 @@ use log::{debug, error, info};
 use scoped_error::impl_context_error;
 use scoped_error::{ErrorExt, expect_error};
 use windows::Win32::Foundation::{GetLastError, HINSTANCE, POINT, RECT};
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::TextServices::{
@@ -41,9 +42,9 @@ use windows::Win32::UI::TextServices::{
     ITfComposition, ITfLangBarItemButton, ITfLangBarItemMgr, ITfThreadMgr,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CheckMenuItem, EnableMenuItem, GetCursorPos, HICON, HMENU, MF_CHECKED, MF_ENABLED, MF_GRAYED,
-    MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_LEFTBUTTON, TPM_NONOTIFY, TPM_RETURNCMD,
-    TrackPopupMenu,
+    CheckMenuItem, EnableMenuItem, GetCursorPos, HICON, HMENU, MB_ICONWARNING, MF_CHECKED,
+    MF_ENABLED, MF_GRAYED, MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_LEFTBUTTON,
+    TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu,
 };
 use windows_core::{ComObject, ComObjectInner, GUID, HSTRING, Interface};
 use zhconv::{Variant, zhconv};
@@ -264,11 +265,12 @@ impl ChewingTextService {
             ime_mode_button.cast()?,
         ];
 
+        Config::grant_sandbox_access();
+
         let cfg = Config::from_reg().unwrap_or_else(|error| {
             error!("unable to load config: {error}");
             Config::default()
         });
-        cfg.grant_sandbox_access();
 
         // Initialize a temp editor, this will be replaced in init_chewing_context.
         let editor = Editor::chewing(None, None)?;
@@ -565,7 +567,7 @@ impl ChewingTextService {
         } else if evt.ksym.is_unicode() {
             let mut momentary_english_mode = false;
             let mut upper_case = false;
-            if evt.is_state_on(KeyState::Shift) {
+            if evt.is_state_on(KeyState::Shift) || evt.is_state_on(KeyState::CapsLock) {
                 upper_case = true;
             }
             // If shift is pressed, but we don't want to enter full shape symbols, or easy_symbol_input is not enabled
@@ -711,6 +713,12 @@ impl ChewingTextService {
         if last_behavior == EditorKeyBehavior::Ignore {
             debug!("early return - chewing ignored key");
             return Ok(false);
+        }
+
+        if last_behavior == EditorKeyBehavior::Bell {
+            if self.cfg.chewing_tsf.beep_on_error {
+                let _ = unsafe { MessageBeep(MB_ICONWARNING) };
+            }
         }
 
         // Not composing so we can commit the text immediately
@@ -880,10 +888,17 @@ impl ChewingTextService {
 
     pub(super) fn on_compartment_change_ro(&self, guid: &GUID) -> Result<()> {
         debug!(has_focus=self.has_focus; "on_compartment_change_ro");
-        if guid == &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE
-            && !self.pending_lang_mode_change.take()
-            && self.has_focus
-        {
+        if guid != &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
+            return Ok(());
+        }
+        // 同步模式下不能用 pending_lang_mode_change 判斷這次通知是不是自己觸發的：
+        // 啟用（例如從日文切換過來）時 init_chewing_context 會把旗標設為 true，
+        // 但 init_openclose 寫入 compartment 時事件接收器還沒註冊，旗標不會被清掉，
+        // 導致第一次 Ctrl+Space 被當成自己觸發而忽略，之後要按三次才會切到中文。
+        // 這裡一律依 compartment 的值決定模式，本身就具冪等性，自己觸發的通知也不會改變結果，
+        // 所以只清掉旗標，不再拿它當條件。
+        self.pending_lang_mode_change.set(false);
+        if self.has_focus {
             // 啟用「同步中英文模式與輸入法開關」時，Ctrl+Space 的行為比照微軟注音：
             // 只在中文與英文之間切換，不會進入「關閉」狀態。
             // 直接依 compartment 的值決定模式（1 = 中文、0 = 英文），重複通知也不會翻回去。
@@ -1442,6 +1457,7 @@ impl ChewingTextService {
             opt.phrase_choice_rearward = cfg.phrase_choice_rearward;
             opt.auto_shift_cursor = cfg.advance_after_selection;
             opt.auto_wrap_cursor = cfg.auto_wrap_cursor;
+            opt.keep_invalid_zhuyin = cfg.keep_invalid_zhuyin;
             opt.candidates_per_page = cfg.cand_per_page as usize;
             opt.esc_clear_all_buffer = cfg.esc_clean_all_buf;
             opt.space_is_select_key = cfg.show_cand_with_space_key;

@@ -47,11 +47,9 @@ let
   wix-cli = pkgs.callPackage ./nix/wix-cli.nix { };
   data = pkgs.callPackage ./nix/libchewing-data.nix { };
 
-  # https://github.com/NixOS/nixpkgs/issues/555837
-  mono = pkgs.fetchurl rec {
-    version = "10.4.1";
-    url = "https://dl.winehq.org/wine/wine-mono/${version}/wine-mono-${version}-x86.msi";
-    hash = "sha256-Bx9LKIfhyXoR15H/PWW+lCnu1t7EwnCIiL/VRro1jiM=";
+  shell = pkgs.mkShellNoCC {
+    name = "windows-chewing-tsf-ci-shell";
+    nativeBuildInputs = [ pkgs.niks3 ];
   };
 
   staging = pkgs.stdenvNoCC.mkDerivation {
@@ -128,7 +126,6 @@ let
         EOF
 
         wineboot -i
-        wine ${mono}
         wine ${wix-cli}
 
         mkdir -p $out
@@ -146,8 +143,14 @@ let
       '';
 in
 {
-  inherit msi staging;
+  inherit (pkgs) llvmMingw;
+  inherit shell msi staging;
   inherit (tips) x86 x64 arm64;
-  inherit prefs editor data wix-cli mono;
+  inherit
+    prefs
+    editor
+    data
+    wix-cli
+    ;
   inherit forwarder;
 }
