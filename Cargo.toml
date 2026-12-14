@@ -24,5 +24,5 @@ debug = false
 lto = "thin"
 
 [patch."crates-io"]
-chewing = { git = "https://codeberg.org/chewing/libchewing.git" }
-# chewing = { path = "../libchewing/" }
+# chewing = { git = "https://codeberg.org/chewing/libchewing.git" }
+chewing = { path = "../libchewing/" }
