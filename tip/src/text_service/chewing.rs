@@ -22,8 +22,8 @@ use chewing::input::keymap::{
 use chewing::input::keysym::{Keysym, SYM_CAPSLOCK, SYM_LEFTSHIFT, SYM_RIGHTSHIFT, SYM_SPACE};
 use chewing::input::{KeyState, KeyboardEvent, keycode, keysym};
 use chewing::zhuyin::Syllable;
-use chewing_tip_core::config::{ChewingTsfConfig, Config};
-use chewing_tip_core::shell::open_url;
+use chewing_tip_core::config::{ChewingTsfConfig, Config, in_msix};
+use chewing_tip_core::shell::{migrate_user_dir, open_url, should_migrate_user_dir};
 use log::{debug, error, info};
 use scoped_error::impl_context_error;
 use scoped_error::{ErrorExt, expect_error};
@@ -169,7 +169,8 @@ pub(super) struct ChewingTextService {
 
     has_focus: bool,
     output_simp_chinese: bool,
-    shift_key_state: ShiftKeyState,
+    lshift_key_state: ShiftKeyState,
+    rshift_key_state: ShiftKeyState,
     cfg: Config,
     kbtype: KeyboardLayoutCompat,
     keymap: KeymapOp,
@@ -265,12 +266,34 @@ impl ChewingTextService {
             ime_mode_button.cast()?,
         ];
 
+        if !in_msix() && should_migrate_user_dir() {
+            migrate_user_dir()?;
+        }
+
         Config::grant_sandbox_access();
 
-        let cfg = Config::from_reg().unwrap_or_else(|error| {
-            error!("unable to load config: {error}");
+        match Config::has_config_file() {
+            Ok(false) => {
+                let cfg = Config::from_reg().unwrap_or_else(|error| {
+                    error!("unable to load config: {}", error.report());
+                    Config::default()
+                });
+                if let Err(error) = cfg.save_file() {
+                    error!("unable to save config: {}", error.report());
+                }
+            }
+            Ok(true) => {}
+            Err(error) => {
+                error!("unable to check config file: {}", error.report());
+            }
+        }
+
+        let mut cfg = Config::from_file().unwrap_or_else(|error| {
+            error!("unable to load config: {}", error.report());
             Config::default()
         });
+
+        chewing_tip_core::update::check_for_update(&cfg.chewing_tsf, &mut cfg.update_config);
 
         // Initialize a temp editor, this will be replaced in init_chewing_context.
         let editor = Editor::chewing(None, None)?;
@@ -286,7 +309,8 @@ impl ChewingTextService {
             lang_mode: Cell::new(TsfLangMode::English),
             has_focus: true,
             output_simp_chinese: Default::default(),
-            shift_key_state: ShiftKeyState::Up,
+            lshift_key_state: ShiftKeyState::Up,
+            rshift_key_state: ShiftKeyState::Up,
             cfg,
             kbtype: KeyboardLayoutCompat::Default,
             keymap: KeymapOp::None,
@@ -311,8 +335,6 @@ impl ChewingTextService {
         if let Err(error) = cts.init_openclose(tid) {
             error!("unable to initialize openclose: {error:#}");
         }
-
-        chewing_tip_core::update::check_for_update();
 
         Ok(cts)
     }
@@ -349,7 +371,9 @@ impl ChewingTextService {
     }
 
     pub(super) fn on_thread_focus(&mut self) -> Result<()> {
-        let _ = self.cfg.reload_if_needed();
+        if let Err(error) = self.cfg.reload_if_needed() {
+            error!("on_thread_focus: {}", error.report());
+        }
         self.apply_runtime_config()?;
         self.sync_lang_mode(true)?;
         Ok(())
@@ -401,26 +425,35 @@ impl ChewingTextService {
             && evt.ksym != SYM_RIGHTSHIFT
             && evt.is_state_on(KeyState::Shift)
         {
-            self.shift_key_state = ShiftKeyState::Consumed;
+            self.lshift_key_state = ShiftKeyState::Consumed;
+            self.rshift_key_state = ShiftKeyState::Consumed;
         }
-        debug!(evt:?, shift_key_state:? = self.shift_key_state; "on_test_keydown");
+        debug!(
+            evt:?,
+            lshift_key_state:? = self.lshift_key_state,
+            rshift_key_state:? = self.rshift_key_state;
+            "on_test_keydown"
+        );
 
         let mut shift_down = false;
-        if (evt.ksym == SYM_LEFTSHIFT || evt.ksym == SYM_RIGHTSHIFT)
-            && self.cfg.chewing_tsf.switch_lang_with_shift
-            && matches!(self.shift_key_state, ShiftKeyState::Up)
+        if evt.ksym == SYM_LEFTSHIFT
+            && (self.cfg.chewing_tsf.switch_lang_with_shift
+                || self.cfg.chewing_tsf.switch_lang_with_lshift)
+            && matches!(self.lshift_key_state, ShiftKeyState::Up)
         {
-            debug!("shift_key_state = Down");
-            self.shift_key_state = ShiftKeyState::Down(Instant::now());
+            debug!("lshift_key_state = Down");
+            self.lshift_key_state = ShiftKeyState::Down(Instant::now());
             shift_down = true;
         }
-        //
-        // Step 1. apply any config changes
-        //
-        if let Err(error) = self.apply_config_if_changed() {
-            error!("unable to load config: {error:#}");
+        if evt.ksym == SYM_RIGHTSHIFT
+            && (self.cfg.chewing_tsf.switch_lang_with_shift
+                || self.cfg.chewing_tsf.switch_lang_with_rshift)
+            && matches!(self.rshift_key_state, ShiftKeyState::Up)
+        {
+            debug!("rshift_key_state = Down");
+            self.rshift_key_state = ShiftKeyState::Down(Instant::now());
+            shift_down = true;
         }
-        //
         // Step 2. handle any mode change related keydown
         //
         // Ignore all keys if keyboard is closed
@@ -566,36 +599,31 @@ impl ChewingTextService {
             // do nothing, handled later
         } else if evt.ksym.is_unicode() {
             let mut momentary_english_mode = false;
-            let mut upper_case = false;
-            if evt.is_state_on(KeyState::Shift) || evt.is_state_on(KeyState::CapsLock) {
-                upper_case = true;
-            }
-            // If shift is pressed, but we don't want to enter full shape symbols, or easy_symbol_input is not enabled
-            if evt.is_state_on(KeyState::Shift)
-                && matches!(self.lang_mode.get(), TsfLangMode::Chinese)
-                && (!self.cfg.chewing_tsf.full_shape_symbols || evt.ksym.is_atoz())
-                && !self.cfg.chewing_tsf.easy_symbols_with_shift
-                && !(evt.is_state_on(KeyState::Control)
-                    && self.cfg.chewing_tsf.easy_symbols_with_shift_ctrl)
-            {
-                momentary_english_mode = true;
-                // First determine the case by Shift
-                if !self.cfg.chewing_tsf.upper_case_with_shift {
-                    upper_case = false;
-                }
-                // Then invert it with CapsLock state
-                if self.cfg.chewing_tsf.enable_caps_lock
-                    && self.cfg.chewing_tsf.lock_chinese_on_caps_lock
+            let upper_case = if matches!(self.lang_mode.get(), TsfLangMode::Chinese) {
+                // If shift is pressed, but we don't want to enter full shape symbols,
+                // or easy_symbol_input is not enabled.
+                if evt.is_state_on(KeyState::Shift)
+                    && (!self.cfg.chewing_tsf.full_shape_symbols || evt.ksym.is_atoz())
+                    && !self.cfg.chewing_tsf.easy_symbols_with_shift
+                    && !(evt.is_state_on(KeyState::Control)
+                        && self.cfg.chewing_tsf.easy_symbols_with_shift_ctrl)
                 {
-                    if !evt.is_state_on(KeyState::CapsLock) {
-                        upper_case = !upper_case;
+                    momentary_english_mode = true;
+                    if self.cfg.chewing_tsf.upper_case_with_shift {
+                        evt.is_state_on(KeyState::Shift)
+                    } else {
+                        !evt.is_state_on(KeyState::Shift)
                     }
                 } else {
-                    if evt.is_state_on(KeyState::CapsLock) {
-                        upper_case = !upper_case;
-                    }
+                    evt.is_state_on(KeyState::Shift)
                 }
-            }
+            } else {
+                if self.cfg.chewing_tsf.enable_caps_lock {
+                    evt.is_state_on(KeyState::Shift)
+                } else {
+                    evt.is_state_on(KeyState::Shift) ^ evt.is_state_on(KeyState::CapsLock)
+                }
+            };
             evt.ksym = if evt.ksym.is_ascii() {
                 let code = evt.ksym.to_unicode();
                 if upper_case {
@@ -769,17 +797,25 @@ impl ChewingTextService {
         ev: SystemKeyboardEvent,
     ) -> Result<bool> {
         let evt = ev.to_keyboard_event(self.keymap);
-        let last_is_shift = evt.ksym == SYM_LEFTSHIFT || evt.ksym == SYM_RIGHTSHIFT;
+
+        let last_is_lshift = evt.ksym == SYM_LEFTSHIFT
+            && self.lshift_key_state.release().is_some_and(|duration| {
+                duration < Duration::from_millis(self.cfg.chewing_tsf.shift_key_sensitivity as u64)
+            });
+        let last_is_rshift = evt.ksym == SYM_RIGHTSHIFT
+            && self.rshift_key_state.release().is_some_and(|duration| {
+                duration < Duration::from_millis(self.cfg.chewing_tsf.shift_key_sensitivity as u64)
+            });
+        let switch_with_lshift = self.cfg.chewing_tsf.switch_lang_with_shift
+            || self.cfg.chewing_tsf.switch_lang_with_lshift;
+        let switch_with_rshift = self.cfg.chewing_tsf.switch_lang_with_shift
+            || self.cfg.chewing_tsf.switch_lang_with_rshift;
+
         let last_is_capslock = evt.ksym == SYM_CAPSLOCK;
 
-        debug!(last_is_shift, last_is_capslock; "");
+        debug!(last_is_lshift, last_is_rshift, last_is_capslock; "");
 
-        if last_is_shift
-            && self.shift_key_state.release().is_some_and(|duration| {
-                duration < Duration::from_millis(self.cfg.chewing_tsf.shift_key_sensitivity as u64)
-            })
-            && self.cfg.chewing_tsf.switch_lang_with_shift
-        {
+        if (last_is_lshift && switch_with_lshift) || (last_is_rshift && switch_with_rshift) {
             // TODO: simplify this
             if self.cfg.chewing_tsf.enable_caps_lock {
                 // Locked by CapsLock
@@ -1003,7 +1039,7 @@ impl ChewingTextService {
                         error!("unable to toggle simplified chinese: {error}");
                     }
                 }
-                ID_CHECK_NEW_VER => open_url(&self.cfg.chewing_tsf.update_info_url),
+                ID_CHECK_NEW_VER => open_url(&self.cfg.update_config.current_update_info_url),
                 ID_ABOUT => open_url("chewing-preferences://about"),
                 ID_WEBSITE => open_url("https://chewing.im/"),
                 ID_GROUP => open_url("https://groups.google.com/group/chewing-devel"),
@@ -1423,7 +1459,11 @@ impl ChewingTextService {
             (TsfLangMode::Chinese, false) => self.lang_icons.tc,
             _ => self.lang_icons.en,
         };
-        let show_dot = !self.cfg.chewing_tsf.update_info_url.is_empty();
+        info!(
+            "current_update_info_url: {}",
+            self.cfg.update_config.current_update_info_url
+        );
+        let show_dot = !self.cfg.update_config.current_update_info_url.is_empty();
         match (ThemeDetector::detect_theme(), show_dot) {
             (WindowsTheme::Light | WindowsTheme::Unknown, true) => icons.light_dot,
             (WindowsTheme::Light | WindowsTheme::Unknown, false) => icons.light,
@@ -1465,6 +1505,7 @@ impl ChewingTextService {
             opt.disable_auto_learn_phrase = !cfg.enable_auto_learn;
             opt.auto_learn_user_history = cfg.auto_learn_user_history;
             opt.auto_learn_new_words = cfg.auto_learn_new_words;
+            opt.auto_commit_threshold = cfg.auto_commit_threshold;
             opt.enable_fullwidth_toggle_key = cfg.enable_fullwidth_toggle_key;
             opt.sort_candidates_by_frequency = cfg.sort_candidates_by_frequency;
             opt.conversion_engine = match cfg.conv_engine {
@@ -1479,13 +1520,6 @@ impl ChewingTextService {
         Ok(editor)
     }
 
-    fn apply_config_if_changed(&mut self) -> Result<()> {
-        if self.cfg.reload_if_needed()? {
-            self.apply_runtime_config()?;
-        }
-        Ok(())
-    }
-
     /// Initializes the config to the user default
     fn apply_init_config(&mut self) -> Result<()> {
         let cfg = &self.cfg.chewing_tsf;
@@ -1498,19 +1532,17 @@ impl ChewingTextService {
         unsafe {
             CheckMenuItem(self.popup_menu, ID_OUTPUT_SIMP_CHINESE, check_flag.0);
         }
-        self.chewing_editor.set_editor_options(|opt| {
-            if self.cfg.chewing_tsf.default_full_space {
-                opt.character_form = CharacterForm::Fullwidth;
-            }
-            opt.auto_commit_threshold = 50;
-        });
-
         self.lang_mode.set(if self.cfg.chewing_tsf.default_english {
             TsfLangMode::English
         } else {
             TsfLangMode::Chinese
         });
         self.apply_runtime_config()?;
+        self.chewing_editor.set_editor_options(|opt| {
+            if self.cfg.chewing_tsf.default_full_space {
+                opt.character_form = CharacterForm::Fullwidth;
+            }
+        });
         Ok(())
     }
 
@@ -1566,7 +1598,7 @@ impl ChewingTextService {
             let _ = EnableMenuItem(
                 self.popup_menu,
                 ID_CHECK_NEW_VER,
-                match self.cfg.chewing_tsf.update_info_url.as_str() {
+                match self.cfg.update_config.current_update_info_url.as_str() {
                     "" => MF_GRAYED,
                     _ => MF_ENABLED,
                 },

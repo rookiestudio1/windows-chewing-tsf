@@ -2,6 +2,6 @@
   fetchurl,
 }:
 fetchurl {
-  url = "https://codeberg.org/chewing/libchewing-data/releases/download/v2026.11.29/libchewing-data-2026.11.29-Generic.zip";
-  hash = "sha256-rT4lxUiu4N7eu9QqQmEBupp45kd9OTdvS6tVRdHAurI=";
+  url = "https://codeberg.org/chewing/libchewing-data/releases/download/v2026.12.2/libchewing-data-2026.12.2-Generic.zip";
+  hash = "sha256-Bugk3yvIZJ7NTzjuWEs+nmG+h/cugv5BZH14k8tpoQU=";
 }
