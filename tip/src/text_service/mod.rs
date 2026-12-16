@@ -101,7 +101,7 @@ impl TextService {
             let Some(ts) = borrowed_ts.as_mut() else {
                 return;
             };
-            if let Err(error) = ts.on_composition_terminated_tail() {
+            if let Err(error) = ts.on_composition_terminated_deferred() {
                 error!("failed to handle on_composition_terminated_tail: {error}");
             }
         }

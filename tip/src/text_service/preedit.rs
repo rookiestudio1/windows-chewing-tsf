@@ -5,6 +5,7 @@
 
 use chewing::editor::{ConversionEngineKind, Editor, EditorOptions, InstantView};
 use chewing_tip_core::config::ChewingTsfConfig;
+use zhconv::{Variant, zhconv};
 
 use super::chewing::CompositionString;
 
@@ -34,6 +35,18 @@ pub(super) fn render_preedit(editor: &Editor) -> CompositionString {
         Some(view) => render_instant(view),
         None => render_normal(editor),
     }
+}
+
+/// 組字被中斷時，應該取代組字區注音的文字。
+///
+/// 一般模式的組字區本來就是國字，不需要取代，回傳 `None`。
+pub(super) fn interrupted_text(editor: &Editor, simplified: bool) -> Option<String> {
+    let text = editor.instant_final_text()?;
+    Some(if simplified {
+        zhconv(&text, Variant::ZhHans)
+    } else {
+        text
+    })
 }
 
 /// 已確認的文字與未確認的注音各一段。位置以 UTF-16 單位計算。
@@ -120,7 +133,7 @@ mod tests {
     };
     use chewing_tip_core::config::ChewingTsfConfig;
 
-    use super::{apply_layout_options, engine_kind, render_preedit};
+    use super::{apply_layout_options, engine_kind, interrupted_text, render_preedit};
 
     const WORDS: &[(&str, &str)] = &[
         ("你好", "ㄋㄧˇ ㄏㄠˇ"),
@@ -269,5 +282,32 @@ mod tests {
             assert_eq!(want, opt.candidates_per_page);
             assert_eq!(want, opt.candidates_per_row);
         }
+    }
+
+    #[test]
+    fn interrupted_text_uses_best_sentence() {
+        let mut ed = editor(true);
+        type_keys(&mut ed, "5eb");
+        let sentence = ed.instant_view().unwrap().items[0].clone();
+        assert_eq!(3, sentence.chars().count());
+        assert_eq!(Some(sentence), interrupted_text(&ed, false));
+        confirm(&mut ed, "中國");
+        assert_eq!(Some("中國人".to_owned()), interrupted_text(&ed, false));
+        assert_eq!(Some("中国人".to_owned()), interrupted_text(&ed, true));
+    }
+
+    #[test]
+    fn normal_mode_writes_nothing() {
+        let mut ed = editor(false);
+        type_keys(&mut ed, "su3cl3s");
+        assert_eq!(None, interrupted_text(&ed, false));
+    }
+
+    #[test]
+    fn cleared_editor_writes_nothing() {
+        let mut ed = editor(true);
+        type_keys(&mut ed, "5eb");
+        ed.clear();
+        assert_eq!(None, interrupted_text(&ed, false));
     }
 }

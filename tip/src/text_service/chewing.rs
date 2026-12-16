@@ -57,7 +57,7 @@ use super::edit_session::{EndComposition, SelectionRect, SetCompositionString};
 use super::key_event::SystemKeyboardEvent;
 use super::lang_bar::LangBarButton;
 use super::menu::Menu;
-use super::preedit::{apply_layout_options, engine_kind, render_preedit};
+use super::preedit::{apply_layout_options, engine_kind, interrupted_text, render_preedit};
 use super::resources::*;
 use super::theme::{ThemeDetector, WindowsTheme};
 use super::ui_elements::{CandidateList, FilterKeyResult, Model, Notification, NotificationModel};
@@ -377,6 +377,15 @@ impl ChewingTextService {
         if self.is_composing()
             && let Some(context) = context
         {
+            if let Some(text) = self.chewing_editor.instant_final_text() {
+                // 組字區顯示的是注音，要先換成組好的字
+                if let Err(error) =
+                    self.set_composition_string(&context, CompositionString::committed(text))
+                {
+                    error!("failed to commit on focus lost: {error:#}");
+                }
+                self.chewing_editor.clear();
+            }
             self.end_composition(&context);
         }
         self.hide_candidates();
@@ -909,6 +918,13 @@ impl ChewingTextService {
                 .GetTop()
                 .context("failed to get current ITfContext")?;
 
+            if let Some(text) = interrupted_text(&self.chewing_editor, self.output_simp_chinese)
+                && let Err(error) = composition_range.SetText(ecwrite, 0, &HSTRING::from(text))
+            {
+                // 這個程式不允許寫入，只能保留注音
+                error!("unable to replace the interrupted composition: {:?}", error.code());
+            }
+
             // When a composition is interrupted by the application we only need to
             // clear the display attributes. When I tested this, clearing the display attribute
             // is not necessary, but this is what mozc was doing.
@@ -921,6 +937,14 @@ impl ChewingTextService {
             disp_attr_prop
                 .Clear(ecwrite, &composition_range)
                 .inspect_err(|_| debug!("failed to clear display attribute"))?;
+        }
+        self.on_composition_terminated_tail()
+    }
+
+    /// 在其他編輯工作階段中被中斷，事後才處理。此時沒有寫入權限，無法取代注音。
+    pub(super) fn on_composition_terminated_deferred(&mut self) -> Result<()> {
+        if self.chewing_editor.instant_final_text().is_some() {
+            error!("composition was interrupted inside an edit session, zhuyin is left as is");
         }
         self.on_composition_terminated_tail()
     }
