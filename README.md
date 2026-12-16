@@ -10,8 +10,8 @@ All parts are licensed under GPL-3.0-or-later license.
 
 # Instant Candidates
 
-Turn on "即時候選" in the preferences program to type the way phone keyboards
-do. The bopomofo stays visible in the document and the conversion is listed
+Set "模式" to "即時候選" in the preferences program to type the way phone
+keyboards do. The bopomofo stays visible in the document and the conversion is listed
 below it while you type. Tones can be omitted.
 
 - Arrow keys, Page Up/Down, Home: move the highlight.

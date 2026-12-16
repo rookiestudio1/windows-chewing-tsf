@@ -445,7 +445,7 @@ fn leading_word_is_confirmed_and_rest_continues() {
 - [ ] **Step 3: 實作 `instant.ts`**，測試通過。
 - [ ] **Step 4: 修改相依**：`chewing_tip_core = { path = "../../windows-chewing-tsf/crates/chewing_tip_core" }`，`[patch."crates-io"] chewing = { path = "../../libchewing" }`。`cargo build` 成功。
 - [ ] **Step 5: 修改介面**
-  - 「模式」選單上方加勾選項「即時候選（類似手機注音，可不打聲調）」（`instant_candidates`）。
+  - （試用後已改為「模式」選單中的一項，以設計文件為準）「模式」選單上方加勾選項「即時候選（類似手機注音，可不打聲調）」（`instant_candidates`）。
   - 鍵盤不支援時停用，說明「只支援標準、倚天 41 鍵、精業與 IBM 鍵盤」。已勾選的值保留，換回支援的鍵盤後恢復。
   - 勾選且鍵盤支援時，「模式」選單停用，說明「即時候選使用自己的選字方式」。
 - [ ] **Step 6: 驗證**：`npm test`、`npm run build`、`cargo test`。以 `CHEWING_USER_PATH` 指到暫存資料夾執行程式並截圖：勾選後存檔，設定檔為 `instant_candidates = true`，重新開啟仍勾選；換成許氏後停用；其他設定值不變。
@@ -476,7 +476,7 @@ fn leading_word_is_confirmed_and_rest_continues() {
 | 項目 | 預期 |
 |---|---|
 | 升級後未開啟選項 | 行為與先前相同 |
-| 勾選「即時候選」後，在記事本輸入 ㄓㄍㄖ | 注音留在上方，候選有「中國人」，Enter 一次送出 |
+| 模式選「即時候選」後，在記事本輸入 ㄓㄍㄖ | 注音留在上方，候選有「中國人」，Enter 一次送出 |
 | 逐詞確認一句話 | 已確認的字在前，底線不同，剩下的注音繼續選 |
 | 方向鍵、翻頁、Home | 反白移動符合設計，畫面不閃爍 |
 | 記事本、Chrome、Word、一個 UWP App、一個 32 位元 App | 視窗在注音起點下方，打字時不左右移動 |
@@ -486,7 +486,7 @@ fn leading_word_is_confirmed_and_rest_continues() {
 | 用 Ctrl＋F12 切換簡體 | 候選與送出的文字都是簡體 |
 | 深色主題與自訂配色 | 候選清楚可讀 |
 | 設定程式存檔後重開 | 選項維持開啟 |
-| 取消勾選 | 回到原本的打法 |
+| 改回其他模式 | 回到原本的打法 |
 
 - [ ] **Step 5:** 有問題時以 superpowers:systematic-debugging 找出原因，先寫能重現的測試再修正（TSF 介面部分除外，記錄重現步驟）。
 - [ ] **Step 6:** 依 superpowers:finishing-a-development-branch 收尾。三個 repo 的合併與推送由使用者決定，只能推到 `rookie`。完成後更新記憶，並提醒使用者可以繼續 Google 第二階段。
