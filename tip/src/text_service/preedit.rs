@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Kan-Ru Chen
+
+//! 由編輯器的狀態產生組字區的內容。
+
+use chewing::editor::{ConversionEngineKind, Editor, EditorOptions, InstantView};
+use chewing_tip_core::config::ChewingTsfConfig;
+
+use super::chewing::CompositionString;
+
+/// 設定與鍵盤對應的轉換引擎。
+///
+/// 即時候選只能搭配可省略聲調的引擎，開啟時不使用 `conv_engine`。
+pub(super) fn engine_kind(cfg: &ChewingTsfConfig, supports_toneless: bool) -> ConversionEngineKind {
+    if cfg.instant_candidates && supports_toneless {
+        return ConversionEngineKind::FuzzyChewingEngine;
+    }
+    match cfg.conv_engine {
+        0 => ConversionEngineKind::SimpleEngine,
+        2 => ConversionEngineKind::FuzzyChewingEngine,
+        _ => ConversionEngineKind::ChewingEngine,
+    }
+}
+
+/// 候選視窗的排列。設定檔可能有不合理的值，至少為 1。
+pub(super) fn apply_layout_options(opt: &mut EditorOptions, cfg: &ChewingTsfConfig) {
+    opt.candidates_per_page = cfg.cand_per_page.max(1) as usize;
+    opt.candidates_per_row = cfg.cand_per_row.max(1) as usize;
+}
+
+/// 目前的組字區內容，`commit` 為空。
+pub(super) fn render_preedit(editor: &Editor) -> CompositionString {
+    match editor.instant_view() {
+        Some(view) => render_instant(view),
+        None => render_normal(editor),
+    }
+}
+
+/// 已確認的文字與未確認的注音各一段。位置以 UTF-16 單位計算。
+fn render_instant(view: InstantView) -> CompositionString {
+    let len = |text: &str| text.encode_utf16().count();
+    let confirmed = len(&view.preedit[..view.confirmed_len]);
+    let cursor = len(&view.preedit);
+    let segments = [(0, confirmed), (confirmed, cursor)]
+        .into_iter()
+        .filter(|(start, end)| start < end)
+        .collect();
+    CompositionString {
+        commit: String::new(),
+        preedit: view.preedit,
+        segments,
+        cursor,
+        first_attribute: usize::from(confirmed == 0),
+    }
+}
+
+fn render_normal(editor: &Editor) -> CompositionString {
+    let mut preedit = String::new();
+    let mut segments = vec![];
+    let cursor = editor.cursor();
+    let bopomofo = editor.syllable_buffer_display();
+    let bopomofo_len = bopomofo.chars().count();
+    let mut need_push_bopomofo = !bopomofo.is_empty();
+
+    for it in editor.intervals() {
+        if (it.start <= cursor && it.end >= cursor) && need_push_bopomofo {
+            // Bopomofo splits the segment
+            let head_len = cursor - it.start;
+            preedit.extend(it.text.chars().take(head_len));
+            preedit.push_str(&bopomofo);
+            preedit.extend(it.text.chars().skip(head_len));
+            if cursor == it.start {
+                segments.push((cursor, cursor + bopomofo_len));
+                segments.push((it.start + bopomofo_len, it.end + bopomofo_len));
+            } else if cursor == it.end {
+                segments.push((it.start, it.end));
+                segments.push((cursor, cursor + bopomofo_len));
+            } else {
+                segments.push((it.start, cursor));
+                segments.push((cursor, cursor + bopomofo_len));
+                segments.push((cursor + bopomofo_len, it.end));
+            }
+            need_push_bopomofo = false;
+        } else {
+            preedit.push_str(&it.text);
+            if it.start > cursor && !bopomofo.is_empty() {
+                segments.push((it.start + bopomofo_len, it.end + bopomofo_len));
+            } else {
+                segments.push((it.start, it.end));
+            }
+        }
+    }
+    if need_push_bopomofo {
+        segments.push((0, bopomofo_len));
+        preedit.push_str(&bopomofo);
+    }
+    CompositionString {
+        commit: String::new(),
+        preedit,
+        segments,
+        cursor,
+        first_attribute: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chewing::{
+        dictionary::StringTable,
+        editor::{ConversionEngineKind, Editor, EditorBuilder, EditorOptions},
+        input::{
+            KeyboardEvent,
+            keymap::{QWERTY_MAP, map_ascii},
+            keysym::{Keysym, SYM_LEFT, SYM_RETURN, SYM_RIGHT},
+        },
+        user::UserDict,
+        zhuyin::Syllable,
+    };
+    use chewing_tip_core::config::ChewingTsfConfig;
+
+    use super::{apply_layout_options, engine_kind, render_preedit};
+
+    const WORDS: &[(&str, &str)] = &[
+        ("你好", "ㄋㄧˇ ㄏㄠˇ"),
+        ("你", "ㄋㄧˇ"),
+        ("好", "ㄏㄠˇ"),
+        ("中國", "ㄓㄨㄥ ㄍㄨㄛˊ"),
+        ("中", "ㄓㄨㄥ"),
+        ("國", "ㄍㄨㄛˊ"),
+        ("人", "ㄖㄣˊ"),
+        ("𠊎", "ㄞˊ"),
+        ("一", "ㄧ"),
+    ];
+
+    fn editor(instant: bool) -> Editor {
+        let mut string_table = StringTable::new();
+        let mut dict = UserDict::new();
+        for (word, zhuyin) in WORDS {
+            let syllables: Vec<Syllable> =
+                zhuyin.split(' ').map(|syl| syl.parse().unwrap()).collect();
+            dict.insert(&syllables, string_table.intern(word));
+        }
+        let mut editor = EditorBuilder::new()
+            .string_table(string_table)
+            .user_dict(dict)
+            .build();
+        editor.set_editor_options(|opt| {
+            opt.instant_candidates = instant;
+            opt.conversion_engine = if instant {
+                ConversionEngineKind::FuzzyChewingEngine
+            } else {
+                ConversionEngineKind::ChewingEngine
+            };
+        });
+        editor
+    }
+
+    fn type_keys(editor: &mut Editor, keys: &str) {
+        for key in keys.bytes() {
+            editor.process_keyevent(map_ascii(&QWERTY_MAP, key));
+        }
+    }
+
+    fn press(editor: &mut Editor, ksym: Keysym) {
+        editor.process_keyevent(KeyboardEvent::builder().ksym(ksym).build());
+    }
+
+    /// 選取開頭的詞並確認。
+    fn confirm(editor: &mut Editor, word: &str) {
+        for _ in 0..20 {
+            let view = editor.instant_view().unwrap();
+            if view.items[view.highlighted] == word {
+                press(editor, SYM_RETURN);
+                return;
+            }
+            press(editor, SYM_RIGHT);
+        }
+        panic!("找不到候選「{word}」");
+    }
+
+    #[test]
+    fn normal_mode_is_unchanged() {
+        for (moves, preedit, segments, cursor) in [
+            (0, "你好ㄋ", vec![(0, 2), (2, 3)], 2),
+            // 中間的最後一段沿用原本的算法
+            (1, "你ㄋ好", vec![(0, 1), (1, 2), (2, 2)], 1),
+            (2, "ㄋ你好", vec![(0, 1), (1, 3)], 0),
+        ] {
+            let mut ed = editor(false);
+            type_keys(&mut ed, "su3cl3");
+            for _ in 0..moves {
+                press(&mut ed, SYM_LEFT);
+            }
+            type_keys(&mut ed, "s");
+            let shown = render_preedit(&ed);
+            assert_eq!(preedit, shown.preedit);
+            assert_eq!(segments, shown.segments);
+            assert_eq!(cursor, shown.cursor);
+            assert_eq!("", shown.commit);
+        }
+    }
+
+    #[test]
+    fn instant_segments() {
+        let mut ed = editor(true);
+        type_keys(&mut ed, "5eb");
+        let shown = render_preedit(&ed);
+        assert_eq!("ㄓ ㄍ ㄖ", shown.preedit);
+        assert_eq!(vec![(0, 5)], shown.segments);
+        assert_eq!((1, 5), (shown.first_attribute, shown.cursor));
+        confirm(&mut ed, "中國");
+        let shown = render_preedit(&ed);
+        assert_eq!("中國ㄖ", shown.preedit);
+        assert_eq!(vec![(0, 2), (2, 3)], shown.segments);
+        assert_eq!((0, 3), (shown.first_attribute, shown.cursor));
+    }
+
+    #[test]
+    fn offsets_are_utf16_units() {
+        let mut ed = editor(true);
+        type_keys(&mut ed, "96b");
+        confirm(&mut ed, "𠊎");
+        let shown = render_preedit(&ed);
+        assert_eq!("𠊎ㄖ", shown.preedit);
+        assert_eq!(vec![(0, 2), (2, 3)], shown.segments);
+        assert_eq!(3, shown.cursor);
+    }
+
+    #[test]
+    fn engine_selection() {
+        use ConversionEngineKind::*;
+        let expected = [
+            SimpleEngine,
+            ChewingEngine,
+            FuzzyChewingEngine,
+            ChewingEngine,
+        ];
+        for (conv_engine, normal) in (0..).zip(expected) {
+            for instant_candidates in [false, true] {
+                for supported in [false, true] {
+                    let cfg = ChewingTsfConfig {
+                        conv_engine,
+                        instant_candidates,
+                        ..Default::default()
+                    };
+                    let want = if instant_candidates && supported {
+                        FuzzyChewingEngine
+                    } else {
+                        normal
+                    };
+                    assert_eq!(want, engine_kind(&cfg, supported));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layout_options_are_at_least_one() {
+        for (value, want) in [(0, 1), (-1, 1), (7, 7)] {
+            let cfg = ChewingTsfConfig {
+                cand_per_page: value,
+                cand_per_row: value,
+                ..Default::default()
+            };
+            let mut opt = EditorOptions::default();
+            apply_layout_options(&mut opt, &cfg);
+            assert_eq!(want, opt.candidates_per_page);
+            assert_eq!(want, opt.candidates_per_row);
+        }
+    }
+}

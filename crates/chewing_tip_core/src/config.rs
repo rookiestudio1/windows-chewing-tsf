@@ -103,6 +103,8 @@ pub struct ChewingTsfConfig {
     pub output_simp_chinese: bool,
     pub sel_key_type: i32,
     pub conv_engine: i32,
+    /// 即時候選：組字區顯示注音，並隨時列出候選。
+    pub instant_candidates: bool,
     pub cand_per_row: i32,
     pub cand_per_page: i32,
     pub font_size: i32,
@@ -160,6 +162,7 @@ impl Default for ChewingTsfConfig {
             output_simp_chinese: false,
             sel_key_type: 0,
             conv_engine: 1,
+            instant_candidates: false,
             cand_per_row: 3,
             cand_per_page: 9,
             font_size: 16,
@@ -838,7 +841,7 @@ impl_context_error!(pub ConfigError);
 
 #[cfg(test)]
 mod test {
-    use crate::config::KeybindValue;
+    use crate::config::{Config, KeybindValue};
 
     #[test]
     fn parse_keybind_action() {
@@ -861,5 +864,21 @@ mod test {
         let keybind = "ctrl+c=text:酷";
         let value: KeybindValue = keybind.parse().unwrap();
         assert_eq!(keybind, value.to_string());
+    }
+
+    #[test]
+    fn instant_setting_round_trip() {
+        let mut cfg = Config::default();
+        cfg.chewing_tsf.instant_candidates = true;
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert!(cfg.chewing_tsf.instant_candidates);
+    }
+
+    #[test]
+    fn missing_instant_setting_defaults_to_false() {
+        let cfg: Config = toml::from_str("[chewing_tsf]\nconv_engine = 2\n").unwrap();
+        assert!(!cfg.chewing_tsf.instant_candidates);
+        assert_eq!(2, cfg.chewing_tsf.conv_engine);
     }
 }

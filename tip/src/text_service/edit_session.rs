@@ -147,7 +147,7 @@ impl ITfEditSession_Impl for SetCompositionString_Impl {
                 )?;
                 composition.ShiftStart(ec, &range)?;
                 let disp_attr_prop = self.context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
-                let mut atoms = self.da_atom.iter().cycle();
+                let mut atoms = self.da_atom.iter().cycle().skip(pending.first_attribute);
                 for seg in &pending.segments {
                     let segment_range = range.Clone()?;
                     segment_range.Collapse(ec, TF_ANCHOR_START)?;

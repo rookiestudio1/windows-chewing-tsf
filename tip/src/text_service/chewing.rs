@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use chewing::editor::zhuyin_layout::{self, KeyboardLayoutCompat, SyllableEditor};
 use chewing::editor::{
-    CharacterForm, ConversionEngineKind, Editor, EditorKeyBehavior, LanguageMode,
-    UserPhraseAddDirection,
+    CharacterForm, Editor, EditorKeyBehavior, LanguageMode, UserPhraseAddDirection,
 };
 use chewing::input::keycode::Keycode;
 use chewing::input::keymap::{
@@ -58,6 +57,7 @@ use super::edit_session::{EndComposition, SelectionRect, SetCompositionString};
 use super::key_event::SystemKeyboardEvent;
 use super::lang_bar::LangBarButton;
 use super::menu::Menu;
+use super::preedit::{apply_layout_options, engine_kind, render_preedit};
 use super::resources::*;
 use super::theme::{ThemeDetector, WindowsTheme};
 use super::ui_elements::{CandidateList, FilterKeyResult, Model, Notification, NotificationModel};
@@ -148,6 +148,21 @@ pub(super) struct CompositionString {
     pub(super) preedit: String,
     pub(super) segments: Vec<(usize, usize)>,
     pub(super) cursor: usize,
+    /// 第一段使用第幾種底線，之後輪流使用。
+    pub(super) first_attribute: usize,
+}
+
+impl CompositionString {
+    /// 只送出文字，組字區清空。
+    pub(super) fn committed(commit: String) -> CompositionString {
+        CompositionString {
+            commit,
+            preedit: String::new(),
+            segments: vec![],
+            cursor: 0,
+            first_attribute: 0,
+        }
+    }
 }
 
 pub(super) struct ChewingTextService {
@@ -572,7 +587,9 @@ impl ChewingTextService {
                     self.toggle_hsu_keyboard(context)?;
                 }
                 "text" => {
-                    if !self.chewing_editor.is_empty() {
+                    if !self.chewing_editor.is_empty()
+                        || self.chewing_editor.instant_final_text().is_some()
+                    {
                         self.chewing_editor.commit()?;
                     }
                     text_action = Some(keybinding.param.clone());
@@ -967,6 +984,9 @@ impl ChewingTextService {
             self.sync_lang_mode(false)?;
             if self.is_composing() && self.lang_mode.get().is_disabled() {
                 self.chewing_editor.commit()?;
+                if self.chewing_editor.instant_view().is_some() {
+                    self.hide_candidates();
+                }
                 let commit = self.chewing_editor.display_commit().to_owned();
                 self.chewing_editor.ack();
                 debug!(commit; "commit string");
@@ -978,7 +998,7 @@ impl ChewingTextService {
                     let context = doc_mgr
                         .GetTop()
                         .context("failed to get current ITfContext")?;
-                    self.set_composition_string(&context, &commit, "", vec![], 0)?;
+                    self.set_composition_string(&context, CompositionString::committed(commit))?;
                     self.end_composition(&context);
                 }
                 debug!("commit string ok");
@@ -1059,53 +1079,15 @@ impl ChewingTextService {
     }
 
     fn update_preedit(&mut self, context: &ITfContext, commit: String) -> Result<()> {
-        let mut composition_buf = String::new();
-        let mut segments = vec![];
-        let cursor = self.chewing_editor.cursor();
-        let bopomofo = self.chewing_editor.syllable_buffer_display();
-        let bopomofo_len = bopomofo.chars().count();
-        let mut need_push_bopomofo = !bopomofo.is_empty();
-
-        for it in self.chewing_editor.intervals() {
-            if (it.start <= cursor && it.end >= cursor) && need_push_bopomofo {
-                // Bopomofo splits the segment
-                let head_len = cursor - it.start;
-                composition_buf.extend(it.text.chars().take(head_len));
-                composition_buf.push_str(&bopomofo);
-                composition_buf.extend(it.text.chars().skip(head_len));
-                if cursor == it.start {
-                    segments.push((cursor, cursor + bopomofo_len));
-                    segments.push((it.start + bopomofo_len, it.end + bopomofo_len));
-                } else if cursor == it.end {
-                    segments.push((it.start, it.end));
-                    segments.push((cursor, cursor + bopomofo_len));
-                } else {
-                    segments.push((it.start, cursor));
-                    segments.push((cursor, cursor + bopomofo_len));
-                    segments.push((cursor + bopomofo_len, it.end));
-                }
-                need_push_bopomofo = false;
-            } else {
-                composition_buf.push_str(&it.text);
-                if it.start > cursor && !bopomofo.is_empty() {
-                    segments.push((it.start + bopomofo_len, it.end + bopomofo_len));
-                } else {
-                    segments.push((it.start, it.end));
-                }
-            }
-        }
-        if need_push_bopomofo {
-            segments.push((0, bopomofo_len));
-            composition_buf.push_str(&bopomofo);
-        }
+        let shown = render_preedit(&self.chewing_editor);
 
         // has something in composition buffer
-        if !composition_buf.is_empty() {
-            self.set_composition_string(context, &commit, &composition_buf, segments, cursor)?;
+        if !shown.preedit.is_empty() {
+            self.set_composition_string(context, CompositionString { commit, ..shown })?;
         } else {
             // nothing left in composition buffer, terminate composition status
             if self.is_composing() {
-                self.set_composition_string(context, &commit, "", vec![], 0)?;
+                self.set_composition_string(context, CompositionString::committed(commit))?;
             }
             // We also need to make sure that the candidate window is not
             // currently shown. When typing symbols with ` key, it's possible
@@ -1147,37 +1129,18 @@ impl ChewingTextService {
     fn set_composition_string(
         &mut self,
         context: &ITfContext,
-        commit: &str,
-        preedit: &str,
-        segments: Vec<(usize, usize)>,
-        cursor: usize,
+        mut text: CompositionString,
     ) -> Result<()> {
-        debug!(commit, preedit; "set composition string");
-        let commit = if self.output_simp_chinese {
-            zhconv(commit, Variant::ZhHans).into()
-        } else {
-            commit.into()
-        };
-        let preedit = if self.output_simp_chinese {
-            zhconv(preedit, Variant::ZhHans).into()
-        } else {
-            preedit.into()
-        };
+        debug!(commit = text.commit, preedit = text.preedit; "set composition string");
+        if self.output_simp_chinese {
+            text.commit = zhconv(&text.commit, Variant::ZhHans);
+            text.preedit = zhconv(&text.preedit, Variant::ZhHans);
+        }
         if let Some(cell) = self.pending_edit.upgrade() {
-            debug!(cursor, preedit:%; "Reuse existing edit session");
-            cell.replace(Some(CompositionString {
-                commit,
-                preedit,
-                segments,
-                cursor,
-            }));
+            debug!(cursor = text.cursor, preedit = text.preedit; "Reuse existing edit session");
+            cell.replace(Some(text));
         } else {
-            let pending = Rc::new(RefCell::new(Some(CompositionString {
-                commit,
-                preedit,
-                segments,
-                cursor,
-            })));
+            let pending = Rc::new(RefCell::new(Some(text)));
             let session = SetCompositionString::new(
                 context.clone(),
                 self.composition.clone(),
@@ -1353,11 +1316,27 @@ impl ChewingTextService {
     }
 
     fn toggle_hsu_keyboard(&mut self, context: &ITfContext) -> Result<()> {
+        // 即時候選只支援其中一種鍵盤，組字內容無法互通，先送出目前的內容
+        let text = if self.cfg.chewing_tsf.instant_candidates {
+            let editor = &self.chewing_editor;
+            let normal = || (!editor.is_empty()).then(|| editor.display());
+            editor.instant_final_text().or_else(normal)
+        } else {
+            None
+        };
+        if let Some(text) = text {
+            self.chewing_editor.clear();
+            self.hide_candidates();
+            self.update_preedit(context, text)?;
+        }
         if self.kbtype == KeyboardLayoutCompat::Hsu {
             self.kbtype = KeyboardLayoutCompat::Default;
             self.keymap = keymap_from_kbtype(self.kbtype);
-            self.chewing_editor
-                .set_syllable_editor(syl_editor_from_kbtype(KeyboardLayoutCompat::Default));
+            set_keyboard(
+                &mut self.chewing_editor,
+                &self.cfg.chewing_tsf,
+                KeyboardLayoutCompat::Default,
+            );
             self.show_message(
                 context,
                 &HSTRING::from("標準鍵盤"),
@@ -1366,8 +1345,11 @@ impl ChewingTextService {
         } else {
             self.kbtype = KeyboardLayoutCompat::Hsu;
             self.keymap = keymap_from_kbtype(self.kbtype);
-            self.chewing_editor
-                .set_syllable_editor(syl_editor_from_kbtype(KeyboardLayoutCompat::Hsu));
+            set_keyboard(
+                &mut self.chewing_editor,
+                &self.cfg.chewing_tsf,
+                KeyboardLayoutCompat::Hsu,
+            );
             self.show_message(
                 context,
                 &HSTRING::from("許氏鍵盤"),
@@ -1445,7 +1427,14 @@ impl ChewingTextService {
                 let context = doc_mgr
                     .GetTop()
                     .context("failed to get current ITfContext")?;
-                self.chewing_editor.clear_syllable_editor();
+                if self.chewing_editor.instant_view().is_some() {
+                    self.chewing_editor.finish_entering_syllable();
+                    if let Err(error) = self.update_candidates(&context) {
+                        error!("{}", error.report());
+                    }
+                } else {
+                    self.chewing_editor.clear_syllable_editor();
+                }
                 self.update_preedit(&context, String::new())?;
             }
         }
@@ -1498,7 +1487,8 @@ impl ChewingTextService {
             opt.auto_shift_cursor = cfg.advance_after_selection;
             opt.auto_wrap_cursor = cfg.auto_wrap_cursor;
             opt.keep_invalid_zhuyin = cfg.keep_invalid_zhuyin;
-            opt.candidates_per_page = cfg.cand_per_page as usize;
+            opt.instant_candidates = cfg.instant_candidates;
+            apply_layout_options(opt, cfg);
             opt.esc_clear_all_buffer = cfg.esc_clean_all_buf;
             opt.space_is_select_key = cfg.show_cand_with_space_key;
             opt.cycle_first_n_selects = cfg.cycle_first_n_selects.max(0) as usize;
@@ -1508,15 +1498,10 @@ impl ChewingTextService {
             opt.auto_commit_threshold = cfg.auto_commit_threshold;
             opt.enable_fullwidth_toggle_key = cfg.enable_fullwidth_toggle_key;
             opt.sort_candidates_by_frequency = cfg.sort_candidates_by_frequency;
-            opt.conversion_engine = match cfg.conv_engine {
-                0 => ConversionEngineKind::SimpleEngine,
-                2 => ConversionEngineKind::FuzzyChewingEngine,
-                _ => ConversionEngineKind::ChewingEngine,
-            };
         });
         let kbtype = KeyboardLayoutCompat::try_from(cfg.keyboard_layout as u8)
             .unwrap_or(KeyboardLayoutCompat::Default);
-        editor.set_syllable_editor(syl_editor_from_kbtype(kbtype));
+        set_keyboard(&mut editor, cfg, kbtype);
         Ok(editor)
     }
 
@@ -1678,6 +1663,14 @@ impl<'a> ReentrantOps<'a> {
 
         Ok(())
     }
+}
+
+/// 更換鍵盤，並改用對應的轉換引擎。
+fn set_keyboard(editor: &mut Editor, cfg: &ChewingTsfConfig, kbtype: KeyboardLayoutCompat) {
+    let syl = syl_editor_from_kbtype(kbtype);
+    let engine = engine_kind(cfg, syl.supports_toneless());
+    editor.set_syllable_editor(syl);
+    editor.set_editor_options(|opt| opt.conversion_engine = engine);
 }
 
 fn syl_editor_from_kbtype(kbtype: KeyboardLayoutCompat) -> Box<dyn SyllableEditor> {
