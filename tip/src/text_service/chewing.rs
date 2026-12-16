@@ -150,6 +150,8 @@ pub(super) struct CompositionString {
     pub(super) cursor: usize,
     /// 第一段使用第幾種底線，之後輪流使用。
     pub(super) first_attribute: usize,
+    /// 寫入後要移到這個位置（UTF-16）下方的候選視窗。
+    pub(super) anchor: Option<(usize, ComObject<CandidateList>)>,
 }
 
 impl CompositionString {
@@ -161,6 +163,7 @@ impl CompositionString {
             segments: vec![],
             cursor: 0,
             first_attribute: 0,
+            anchor: None,
         }
     }
 }
@@ -670,7 +673,11 @@ impl ChewingTextService {
             }
         } else {
             let mut key_handled = false;
+            // 即時候選的反白由編輯器管理，方向鍵與 Enter 直接交給它
+            let instant = self.chewing_editor.instant_view().is_some()
+                && !self.chewing_editor.is_selecting();
             if self.cfg.chewing_tsf.cursor_cand_list
+                && !instant
                 && let Some(candidate_list) = &self.candidate_list
             {
                 match candidate_list.filter_key_event(evt.ksym) {
@@ -1079,7 +1086,18 @@ impl ChewingTextService {
     }
 
     fn update_preedit(&mut self, context: &ITfContext, commit: String) -> Result<()> {
-        let shown = render_preedit(&self.chewing_editor);
+        let mut shown = render_preedit(&self.chewing_editor);
+        if self.chewing_editor.instant_view().is_some()
+            && !self.chewing_editor.is_selecting()
+            && let Some(candidate_list) = &self.candidate_list
+        {
+            // 對齊未確認注音的開頭，打字時視窗才不會跟著游標移動
+            let start = match shown.segments[..] {
+                [_, (start, _)] => start,
+                _ => 0,
+            };
+            shown.anchor = Some((start, candidate_list.clone()));
+        }
 
         // has something in composition buffer
         if !shown.preedit.is_empty() {
@@ -1213,16 +1231,48 @@ impl ChewingTextService {
 
     fn update_candidates(&mut self, context: &ITfContext) -> Result<(), scoped_error::Error> {
         expect_error("Failed to refresh candidate window", || {
-            if !self.chewing_editor.is_selecting() {
+            let instant = self
+                .chewing_editor
+                .instant_view()
+                .filter(|view| !view.items.is_empty());
+            if !self.chewing_editor.is_selecting() && instant.is_none() {
                 self.hide_candidates();
                 return Ok(());
             }
-            if self.candidate_list.is_none() {
+            let is_new = self.candidate_list.is_none();
+            if is_new {
                 let view = unsafe { context.GetActiveView()? };
                 // UILess console may not have valid HWND
                 let hwnd = unsafe { view.GetWnd().unwrap_or_default() };
                 let candidate_list = CandidateList::new(hwnd, self.thread_mgr.clone())?;
                 self.candidate_list = Some(candidate_list);
+            }
+
+            if let (Some(view), Some(candidate_list)) = (instant, &self.candidate_list) {
+                let cfg = &self.cfg.chewing_tsf;
+                let items = if self.output_simp_chinese {
+                    let items = view.items.iter();
+                    items.map(|text| zhconv(text, Variant::ZhHans)).collect()
+                } else {
+                    view.items
+                };
+                candidate_list.set_model(Model {
+                    items,
+                    has_sentence: view.has_sentence,
+                    total_page: view.total_pages as u32,
+                    current_page: view.page as u32 + 1,
+                    use_cursor: true,
+                    current_sel: view.highlighted,
+                    ..styled_model(cfg)
+                });
+                candidate_list.show();
+                // 之後由寫入組字區的工作階段移到注音的開頭
+                if is_new && let Ok(rect) = self.get_selection_rect(context) {
+                    candidate_list.follow(rect.left, rect.bottom);
+                } else {
+                    candidate_list.resize();
+                }
+                return Ok(());
             }
 
             let editor = &self.chewing_editor;
@@ -1242,20 +1292,12 @@ impl ChewingTextService {
                 items.truncate(n);
                 candidate_list.set_model(Model {
                     items,
+                    show_selkeys: true,
                     selkeys: sel_keys.chars().take(n).map(|k| k as u16).collect(),
-                    cand_per_row: cfg.cand_per_row as u32,
                     total_page,
                     current_page,
-                    font_family: HSTRING::from(&cfg.font_family),
-                    font_size: cfg.font_size as f32,
-                    fg_color: color_s(&cfg.font_fg_color),
-                    bg_color: color_s(&cfg.font_bg_color),
-                    highlight_fg_color: color_s(&cfg.font_highlight_fg_color),
-                    highlight_bg_color: color_s(&cfg.font_highlight_bg_color),
-                    border_color: color_s(&cfg.cand_list_border_color),
-                    selkey_color: color_s(&cfg.font_number_fg_color),
                     use_cursor: cfg.cursor_cand_list,
-                    current_sel: 0,
+                    ..styled_model(cfg)
                 });
 
                 candidate_list.show();
@@ -1662,6 +1704,22 @@ impl<'a> ReentrantOps<'a> {
         }
 
         Ok(())
+    }
+}
+
+/// 依設定的字型、配色與欄數建立空白的候選內容。
+fn styled_model(cfg: &ChewingTsfConfig) -> Model {
+    Model {
+        cand_per_row: cfg.cand_per_row as u32,
+        font_family: HSTRING::from(&cfg.font_family),
+        font_size: cfg.font_size as f32,
+        fg_color: color_s(&cfg.font_fg_color),
+        bg_color: color_s(&cfg.font_bg_color),
+        highlight_fg_color: color_s(&cfg.font_highlight_fg_color),
+        highlight_bg_color: color_s(&cfg.font_highlight_bg_color),
+        border_color: color_s(&cfg.cand_list_border_color),
+        selkey_color: color_s(&cfg.font_number_fg_color),
+        ..Default::default()
     }
 }
 

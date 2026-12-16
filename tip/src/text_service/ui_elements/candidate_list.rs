@@ -71,6 +71,9 @@ pub(crate) struct CandidateList {
     element_id: Cell<u32>,
     parent: HWND,
     inner: Rc<CandidateListInner>,
+    position: Cell<(i32, i32)>,
+    /// 已經結束顯示。較晚才執行的編輯工作階段不可讓視窗再次出現。
+    ended: Cell<bool>,
 }
 
 struct CandidateListInner {
@@ -81,6 +84,10 @@ struct CandidateListInner {
 #[derive(Default)]
 pub(crate) struct Model {
     pub(crate) items: Vec<String>,
+    /// 第 0 筆是整句，獨佔一列。
+    pub(crate) has_sentence: bool,
+    /// 是否顯示選字鍵的標號。
+    pub(crate) show_selkeys: bool,
     pub(crate) selkeys: Vec<u16>,
     pub(crate) total_page: u32,
     pub(crate) current_page: u32,
@@ -241,126 +248,152 @@ impl View {
         let selkey_style = TextStyle::new(family.clone(), model.font_size, model.selkey_color);
         let page_style = TextStyle::new(family, model.font_size / 1.5, model.fg_color);
 
-        let selkey_labels: Vec<String> = model
-            .selkeys
-            .iter()
-            .map(|key| format!("{}.", char::from_u32(*key as u32).unwrap_or('?')))
-            .collect();
+        let selkey_labels: Vec<String> = if model.show_selkeys {
+            let keys = model.selkeys.iter();
+            keys.map(|key| format!("{}.", char::from_u32(*key as u32).unwrap_or('?')))
+                .collect()
+        } else {
+            vec![]
+        };
 
         // All label tracks must use the same width. Measure the widest label once.
         let selkey_width = measure_widest_label(&mut measurer, &selkey_labels, &selkey_style)?;
 
-        let items = model.items.len();
-        let cols = (model.cand_per_row as usize).clamp(1, items);
+        let words = model.items.len() - usize::from(model.has_sentence);
+        let cols = (model.cand_per_row as usize).clamp(1, words.max(1));
+        // 有標號時每個候選佔兩欄：標號與文字
+        let tracks = if model.show_selkeys { 2 } else { 1 };
 
         let panel = Panel::message_box(model.bg_color, model.border_color);
         let bleed = panel.bleed();
 
         let mut tree = UiTree::new();
-        let mut grid_children: Vec<NodeId> = Vec::with_capacity(items * 2 + 1);
+        let mut sentence_children: Vec<NodeId> = vec![];
+        let mut grid_children: Vec<NodeId> = Vec::with_capacity(model.items.len() * 2 + 1);
 
-        // highlight
-        if model.use_cursor && model.current_sel < items {
-            let (row, col) = (model.current_sel / cols, model.current_sel % cols);
-            let highlight = render::panel_node(
-                &mut tree,
-                Style {
-                    position: Position::Absolute,
-                    inset: TaffyRect {
-                        left: length(-HIGHLIGHT_PAD_X),
-                        right: length(-HIGHLIGHT_PAD_X),
-                        top: length(-HIGHLIGHT_PAD_Y),
-                        bottom: length(-HIGHLIGHT_PAD_Y),
-                    },
-                    grid_row: Line {
-                        start: line((row as i16) + 1),
-                        end: span(1),
-                    },
-                    // spans both the label and the candidate cell
-                    grid_column: Line {
-                        start: line((col * 2 + 1) as i16),
-                        end: span(2),
-                    },
-                    ..Default::default()
-                },
-                &[],
-                Some(Panel::highlight(model.highlight_bg_color)),
-            )?;
-            grid_children.push(highlight);
-        }
-
-        // selkey + candidate pairs
-        for (i, (selkey, text)) in selkey_labels.iter().zip(model.items.iter()).enumerate() {
+        for (i, text) in model.items.iter().enumerate() {
             let selected = model.use_cursor && i == model.current_sel;
+            let is_sentence = model.has_sentence && i == 0;
+            let (row, col) = cell_of(i, cols, model.has_sentence);
+            // 整句放在自己的格子裡，長度不影響下方各欄的寬度
+            let (row, children) = if is_sentence {
+                (0, &mut sentence_children)
+            } else {
+                (row - usize::from(model.has_sentence), &mut grid_children)
+            };
+            let grid_row = Line {
+                start: line((row as i16) + 1),
+                end: span(1),
+            };
+
+            // highlight
+            if selected {
+                let highlight = render::panel_node(
+                    &mut tree,
+                    Style {
+                        position: Position::Absolute,
+                        inset: TaffyRect {
+                            left: length(-HIGHLIGHT_PAD_X),
+                            right: length(-HIGHLIGHT_PAD_X),
+                            top: length(-HIGHLIGHT_PAD_Y),
+                            bottom: length(-HIGHLIGHT_PAD_Y),
+                        },
+                        grid_row: grid_row.clone(),
+                        // spans both the label and the candidate cell
+                        grid_column: Line {
+                            start: line((col * tracks + 1) as i16),
+                            end: span(tracks as u16),
+                        },
+                        ..Default::default()
+                    },
+                    &[],
+                    Some(Panel::highlight(model.highlight_bg_color)),
+                )?;
+                // 先畫反白，文字才會在上面
+                children.insert(0, highlight);
+            }
+
+            if model.show_selkeys {
+                let sel_node = render::text_node(
+                    &mut tree,
+                    Style {
+                        grid_row: grid_row.clone(),
+                        grid_column: Line {
+                            start: line((col * tracks + 1) as i16),
+                            end: span(1),
+                        },
+                        // right-align the label inside its fixed-width grid area
+                        justify_self: Some(AlignItems::END),
+                        ..Default::default()
+                    },
+                    selkey_labels.get(i).cloned().unwrap_or_default(),
+                    selkey_style.clone(),
+                )?;
+                children.push(sel_node);
+            }
+
             let fg = if selected {
                 model.highlight_fg_color
             } else {
                 model.fg_color
             };
-
-            let row = i / cols;
-            let col = i % cols;
-
-            let sel_node = render::text_node(
-                &mut tree,
-                Style {
-                    grid_row: Line {
-                        start: line((row as i16) + 1),
-                        end: span(1),
-                    },
-                    grid_column: Line {
-                        start: line((col * 2 + 1) as i16),
-                        end: span(1),
-                    },
-                    // right-align the label inside its fixed-width grid area
-                    justify_self: Some(AlignItems::END),
-                    ..Default::default()
-                },
-                selkey.clone(),
-                selkey_style.clone(),
-            )?;
-
+            let text = if is_sentence {
+                wrap_sentence(text, SENTENCE_WIDTH)
+            } else {
+                text.clone()
+            };
             let cand_node = render::text_node(
                 &mut tree,
                 Style {
-                    grid_row: Line {
-                        start: line((row as i16) + 1),
-                        end: span(1),
-                    },
+                    grid_row,
                     grid_column: Line {
-                        start: line((col * 2 + 2) as i16),
+                        start: line((col * tracks + tracks) as i16),
                         end: span(1),
                     },
                     ..Default::default()
                 },
-                text.clone(),
+                text,
                 TextStyle::new(item_style.font_family.clone(), item_style.font_size, fg),
             )?;
-
-            grid_children.push(sel_node);
-            grid_children.push(cand_node);
+            children.push(cand_node);
         }
 
-        let grid = tree.new_with_children(
-            Style {
-                display: Display::Grid,
-                position: Position::Relative,
-                // For each candidate column: fixed label track + auto candidate track.
-                grid_template_columns: vec![repeat(
-                    cols as u16,
-                    vec![length(selkey_width), auto()],
-                )],
-                grid_auto_rows: vec![auto()],
-                gap: TaffySize {
-                    width: length(COL_SPACING),
-                    height: length(ROW_SPACING),
-                },
-                justify_items: AlignItems::START,
-                align_items: AlignItems::START,
-                ..Default::default()
+        let grid_style = |columns| Style {
+            display: Display::Grid,
+            position: Position::Relative,
+            grid_template_columns: columns,
+            grid_auto_rows: vec![auto()],
+            gap: TaffySize {
+                width: length(if model.show_selkeys {
+                    COL_SPACING
+                } else {
+                    WORD_SPACING
+                }),
+                height: length(ROW_SPACING),
             },
-            &grid_children,
-        )?;
+            // 整句較長時，下方各欄不跟著撐開
+            justify_content: if model.has_sentence {
+                JustifyContent::START
+            } else {
+                <Style>::default().justify_content
+            },
+            justify_items: AlignItems::START,
+            align_items: AlignItems::START,
+            ..Default::default()
+        };
+        let mut rows: Vec<NodeId> = vec![];
+        if !sentence_children.is_empty() {
+            rows.push(tree.new_with_children(grid_style(vec![auto()]), &sentence_children)?);
+        }
+        if !grid_children.is_empty() {
+            let columns = if model.show_selkeys {
+                // For each candidate column: fixed label track + auto candidate track.
+                vec![repeat(cols as u16, vec![length(selkey_width), auto()])]
+            } else {
+                vec![repeat(cols as u16, vec![auto()])]
+            };
+            rows.push(tree.new_with_children(grid_style(columns), &grid_children)?);
+        }
 
         let badge = render::text_node(
             &mut tree,
@@ -376,6 +409,7 @@ impl View {
             },
             &[badge],
         )?;
+        rows.push(page_row);
 
         let content = tree.new_with_children(
             Style {
@@ -387,7 +421,7 @@ impl View {
                 },
                 ..Default::default()
             },
-            &[grid, page_row],
+            &rows,
         )?;
 
         let boxed = render::panel_node(
@@ -480,6 +514,35 @@ impl View {
     }
 }
 
+/// 第幾筆候選在第幾列第幾欄。
+fn cell_of(index: usize, cols: usize, has_sentence: bool) -> (usize, usize) {
+    if !has_sentence {
+        (index / cols, index % cols)
+    } else if index == 0 {
+        (0, 0)
+    } else {
+        ((index - 1) / cols + 1, (index - 1) % cols)
+    }
+}
+
+/// 沒有標號時，候選之間的距離。
+const WORD_SPACING: f32 = 14.0;
+
+/// 整句每列最多的字數。
+const SENTENCE_WIDTH: usize = 24;
+
+/// 每 `width` 個字換行，避免視窗超出螢幕。
+fn wrap_sentence(text: &str, width: usize) -> String {
+    let mut wrapped = String::with_capacity(text.len());
+    for (i, ch) in text.chars().enumerate() {
+        if i > 0 && i % width == 0 {
+            wrapped.push('\n');
+        }
+        wrapped.push(ch);
+    }
+    wrapped
+}
+
 fn measure_widest_label(
     measurer: &mut TextMeasurer,
     labels: &[String],
@@ -535,6 +598,8 @@ impl CandidateList {
             element_id: Cell::new(0),
             parent,
             inner,
+            position: Cell::default(),
+            ended: Cell::new(false),
         }
         .into_object();
         let mut should_show = TRUE;
@@ -548,6 +613,7 @@ impl CandidateList {
         Ok(candidate_list)
     }
     pub(crate) fn end_ui_element(&self) {
+        self.ended.set(true);
         let Ok(ui_manager) = self.thread_mgr.cast::<ITfUIElementMgr>() else {
             error!("unable to cast thread manager to ITfUIElementMgr");
             return;
@@ -645,7 +711,21 @@ impl CandidateList {
         let sel = self.current_sel();
         self.inner.model.borrow().items[sel].clone()
     }
+    /// 移到新的位置。已經結束顯示時不做事。
+    pub(crate) fn follow(&self, x: i32, y: i32) {
+        if !self.ended.get() {
+            self.set_position(x, y);
+            // HACK set position again to use correct DPI setting
+            self.set_position(x, y);
+        }
+    }
+    /// 位置不變，依目前的內容調整大小。
+    pub(crate) fn resize(&self) {
+        let (x, y) = self.position.get();
+        self.follow(x, y);
+    }
     pub(crate) fn set_position(&self, x: i32, y: i32) {
+        self.position.set((x, y));
         let view = self.inner.view.borrow();
         if let Some(window) = view.window() {
             window.set_position(x, y);
@@ -740,5 +820,30 @@ impl ITfCandidateListUIElement_Impl for CandidateList_Impl {
 
     fn GetCurrentPage(&self) -> WindowsResult<u32> {
         Ok(0) // Assuming single page for simplicity
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cell_of, wrap_sentence};
+
+    #[test]
+    fn wrap_sentence_by_grapheme() {
+        let text = |n: usize| "字".repeat(n);
+        assert_eq!(text(24), wrap_sentence(&text(24), 24));
+        assert_eq!(
+            format!("{}\n字", text(24)),
+            wrap_sentence(&text(25), 24)
+        );
+        assert_eq!("", wrap_sentence("", 24));
+        assert_eq!("𠊎𠊎\n𠊎", wrap_sentence("𠊎𠊎𠊎", 2));
+    }
+
+    #[test]
+    fn layout_places_sentence_on_its_own_row() {
+        assert_eq!((0, 0), cell_of(0, 3, true));
+        assert_eq!((1, 0), cell_of(1, 3, true));
+        assert_eq!((2, 0), cell_of(4, 3, true));
+        assert_eq!((1, 1), cell_of(4, 3, false));
     }
 }

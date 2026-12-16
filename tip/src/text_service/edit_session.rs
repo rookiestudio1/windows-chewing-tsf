@@ -19,6 +19,7 @@ use windows::Win32::UI::TextServices::{
 use windows_core::{BOOL, HSTRING, Interface, Param, Result, implement};
 
 use super::chewing::CompositionString;
+use super::ui_elements::CandidateList;
 
 pub(crate) fn request_edit_session(
     context: &ITfContext,
@@ -109,8 +110,36 @@ impl SetCompositionString {
     }
 }
 
+/// 將候選視窗移到 `range` 中第 `offset` 個字的下方。
+fn move_below(
+    context: &ITfContext,
+    ec: u32,
+    range: &ITfRange,
+    offset: i32,
+    list: &CandidateList,
+) -> Result<()> {
+    let mut rect = RECT::default();
+    unsafe {
+        let ch = range.Clone()?;
+        let mut moved = 0;
+        ch.Collapse(ec, TF_ANCHOR_START)?;
+        ch.ShiftEnd(ec, offset + 1, &mut moved, ptr::null())?;
+        ch.ShiftStart(ec, offset, &mut moved, ptr::null())?;
+        let mut clipped = BOOL::default();
+        context
+            .GetActiveView()?
+            .GetTextExt(ec, &ch, &mut rect, &mut clipped)?;
+    }
+    // 有些程式在排版完成前會回報空白的位置
+    if rect != RECT::default() {
+        list.follow(rect.left, rect.bottom);
+    }
+    Ok(())
+}
+
 impl ITfEditSession_Impl for SetCompositionString_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let mut anchor = None;
         unsafe {
             if self.composition.borrow().is_none() && self.pending.borrow().is_some() {
                 debug!("starting a new composition");
@@ -166,7 +195,16 @@ impl ITfEditSession_Impl for SetCompositionString_Impl {
                 cursor_range.ShiftEnd(ec, pending.cursor as i32, &mut moved, ptr::null())?;
                 cursor_range.ShiftStart(ec, pending.cursor as i32, &mut moved, ptr::null())?;
                 set_selection(&self.context, ec, cursor_range, TF_AE_END)?;
+                if let Some((offset, list)) = &pending.anchor {
+                    anchor = Some((range, *offset as i32, list.clone()));
+                }
             }
+        }
+        // 移動視窗可能觸發其他訊息，先放開組字區與內容的借用
+        if let Some((range, offset, list)) = anchor
+            && let Err(error) = move_below(&self.context, ec, &range, offset, &list)
+        {
+            debug!("unable to locate the composition, keep the window in place: {error}");
         }
         Ok(())
     }

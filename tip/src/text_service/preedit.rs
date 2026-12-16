@@ -51,6 +51,7 @@ fn render_instant(view: InstantView) -> CompositionString {
         segments,
         cursor,
         first_attribute: usize::from(confirmed == 0),
+        anchor: None,
     }
 }
 
@@ -100,6 +101,7 @@ fn render_normal(editor: &Editor) -> CompositionString {
         segments,
         cursor,
         first_attribute: 0,
+        anchor: None,
     }
 }
 
