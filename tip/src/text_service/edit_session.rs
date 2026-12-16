@@ -16,11 +16,13 @@ use windows::Win32::UI::TextServices::{
     ITfRange, TF_AE_END, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     TF_DEFAULT_SELECTION, TF_IAS_QUERYONLY, TF_SELECTION, TfActiveSelEnd,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, USER_DEFAULT_SCREEN_DPI};
 use windows_core::{BOOL, HSTRING, Interface, Param, Result, implement};
 
 use super::chewing::CompositionString;
 use super::preedit::utf16_len;
 use super::ui_elements::CandidateList;
+use crate::ui::gfx::get_dpi_for_window;
 
 pub(crate) fn request_edit_session(
     context: &ITfContext,
@@ -111,6 +113,48 @@ impl SetCompositionString {
     }
 }
 
+/// GPUI 程式（Zed、Herdr 等）行高的一半，以 100% 縮放的像素計算。
+///
+/// 這些程式不會回報行高，只能取比一般字級略大的值。
+const GPUI_HALF_LINE: f32 = 16.0;
+
+/// 文字所在的那一行。`class` 為視窗類別名稱，`scale` 為視窗的縮放比例。
+///
+/// GPUI 以 IMM32 回報的位置是一行的中間，不是上緣，系統又假設字高固定，
+/// 直接使用會讓候選視窗蓋住文字。
+fn line_around(rect: RECT, class: &str, scale: f32) -> RECT {
+    if class != "Zed::Window" {
+        return rect;
+    }
+    let half = (GPUI_HALF_LINE * scale).round() as i32;
+    RECT {
+        top: rect.top - half,
+        bottom: rect.top + half,
+        ..rect
+    }
+}
+
+/// `range` 在螢幕上的位置。有些程式在排版完成前會回報空白的位置。
+fn text_rect(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<RECT> {
+    unsafe {
+        let view = context.GetActiveView()?;
+        let (mut rect, mut clipped) = (RECT::default(), BOOL::default());
+        view.GetTextExt(ec, range, &mut rect, &mut clipped)?;
+        // 沒有視窗的環境維持原本的位置
+        let Ok(hwnd) = view.GetWnd() else {
+            return Ok(rect);
+        };
+        if rect == RECT::default() || hwnd.is_invalid() {
+            return Ok(rect);
+        }
+        let mut class = [0; 64];
+        let len = GetClassNameW(hwnd, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..len]);
+        let scale = get_dpi_for_window(hwnd) / USER_DEFAULT_SCREEN_DPI as f32;
+        Ok(line_around(rect, &class, scale))
+    }
+}
+
 /// 將候選視窗移到 `range` 中第 `offset` 個字的下方。
 fn move_below(
     context: &ITfContext,
@@ -119,19 +163,14 @@ fn move_below(
     offset: i32,
     list: &CandidateList,
 ) -> Result<()> {
-    let mut rect = RECT::default();
-    unsafe {
+    let rect = unsafe {
         let ch = range.Clone()?;
         let mut moved = 0;
         ch.Collapse(ec, TF_ANCHOR_START)?;
         ch.ShiftEnd(ec, offset + 1, &mut moved, ptr::null())?;
         ch.ShiftStart(ec, offset, &mut moved, ptr::null())?;
-        let mut clipped = BOOL::default();
-        context
-            .GetActiveView()?
-            .GetTextExt(ec, &ch, &mut rect, &mut clipped)?;
-    }
-    // 有些程式在排版完成前會回報空白的位置
+        text_rect(context, ec, &ch)?
+    };
     if rect != RECT::default() {
         list.follow(rect);
     }
@@ -298,10 +337,7 @@ impl ITfEditSession_Impl for SelectionRect_Impl {
                 &mut selection_len,
             )?;
             if let Some(sel_range) = &selection[0].range.deref() {
-                let view = self.context.GetActiveView()?;
-                let mut rc = RECT::default();
-                let mut clipped = BOOL::default();
-                view.GetTextExt(ec, sel_range, &mut rc, &mut clipped)?;
+                let rc = text_rect(&self.context, ec, sel_range)?;
                 // Position is in application coordinate space. If we ever want to use a separate rendering
                 // process again, we need to translate this to global coordinate with
                 // LogicalToPhysicalPointForPerMonitorDPI.
@@ -311,5 +347,33 @@ impl ITfEditSession_Impl for SelectionRect_Impl {
         let [TF_SELECTION { range, .. }] = selection;
         ManuallyDrop::into_inner(range);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::RECT;
+
+    use super::line_around;
+
+    #[test]
+    fn gpui_reports_the_middle_of_the_line() {
+        // 行的範圍是 100 到 124，GPUI 回報 112，系統再加上固定的高度 16
+        let reported = RECT {
+            left: 300,
+            top: 112,
+            right: 314,
+            bottom: 128,
+        };
+        let line = line_around(reported, "Zed::Window", 1.0);
+        assert!(line.top <= 100 && line.bottom >= 124, "{line:?}");
+        assert_eq!((300, 314), (line.left, line.right));
+        // 放大 200% 時行也是兩倍高
+        let line = line_around(reported, "Zed::Window", 2.0);
+        assert!(line.top <= 112 - 24 && line.bottom >= 112 + 24, "{line:?}");
+        // 其他程式回報的是正確的範圍
+        for class in ["Notepad", "Chrome_WidgetWin_1", ""] {
+            assert_eq!(reported, line_around(reported, class, 2.0));
+        }
     }
 }

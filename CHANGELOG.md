@@ -20,6 +20,8 @@ All notable changes to this project will be documented in this file.
 
 - tip: set correct letter case when lock_chinese_on_caps_lock is disabled
 - tip: align the candidate list labels
+- tip: keep the candidate window off the text in programs made with GPUI, such
+  as Zed and Herdr, which report the middle of the line.
 - tip: fix crashes when used with Delphi host applications.
 
 ### 🚜 Refactor
