@@ -27,6 +27,12 @@ Only layouts with one symbol per key are supported: standard, IBM, GinYieh, ET
 Selections are not learned in this mode. Press Ctrl and a digit to add the last
 characters as a phrase.
 
+# Colors
+
+Set "色彩佈景主題" to "跟隨 Windows" in the preferences program to use the app mode
+(light or dark) and the accent color of Windows. Changes in Windows apply the
+next time the candidate window appears.
+
 # Development
 
 ## Tool Requirements

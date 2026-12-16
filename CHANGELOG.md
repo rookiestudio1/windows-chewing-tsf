@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
 - tip: add new option for switching mode with only left or right shift
 - tip: new "instant candidates" mode. The bopomofo stays in the composition and
   candidates are listed while typing, similar to phone keyboards.
+- tip: the candidate and notification windows can follow the light or dark mode
+  and the accent color of Windows.
 
 ### 🐛 Bug Fixes
 

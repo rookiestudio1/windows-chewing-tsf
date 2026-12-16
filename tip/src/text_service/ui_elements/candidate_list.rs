@@ -99,6 +99,7 @@ pub(crate) struct Model {
     pub(crate) use_cursor: bool,
     pub(crate) current_sel: usize,
     pub(crate) selkey_color: D2D1_COLOR_F,
+    pub(crate) highlight_selkey_color: D2D1_COLOR_F,
     pub(crate) fg_color: D2D1_COLOR_F,
     pub(crate) bg_color: D2D1_COLOR_F,
     pub(crate) highlight_fg_color: D2D1_COLOR_F,
@@ -332,7 +333,14 @@ impl View {
                         ..Default::default()
                     },
                     selkey_labels.get(i).cloned().unwrap_or_default(),
-                    selkey_style.clone(),
+                    TextStyle {
+                        color: if selected {
+                            model.highlight_selkey_color
+                        } else {
+                            model.selkey_color
+                        },
+                        ..selkey_style.clone()
+                    },
                 )?;
                 children.push(sel_node);
             }

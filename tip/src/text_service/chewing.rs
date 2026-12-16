@@ -1796,6 +1796,7 @@ fn styled_model(cfg: &ChewingTsfConfig) -> Model {
         highlight_bg_color: color_s(&colors.highlight_bg),
         border_color: color_s(&colors.border),
         selkey_color: color_s(&colors.selkey),
+        highlight_selkey_color: color_s(&colors.highlight_selkey),
         ..Default::default()
     }
 }

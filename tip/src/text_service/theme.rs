@@ -108,6 +108,8 @@ pub(crate) struct Palette {
     pub(crate) highlight_bg: String,
     pub(crate) border: String,
     pub(crate) selkey: String,
+    /// 反白那一格的選字編號。
+    pub(crate) highlight_selkey: String,
     pub(crate) notify_fg: String,
     pub(crate) notify_bg: String,
     pub(crate) notify_border: String,
@@ -125,6 +127,7 @@ pub(crate) fn palette(cfg: &ChewingTsfConfig, system: &SystemColors) -> Palette 
             highlight_bg: cfg.font_highlight_bg_color.clone(),
             border: cfg.cand_list_border_color.clone(),
             selkey: cfg.font_number_fg_color.clone(),
+            highlight_selkey: cfg.font_number_fg_color.clone(),
             notify_fg: cfg.notify_fg_color.clone(),
             notify_bg: cfg.notify_bg_color.clone(),
             notify_border: cfg.notify_border_color.clone(),
@@ -145,6 +148,7 @@ pub(crate) fn palette(cfg: &ChewingTsfConfig, system: &SystemColors) -> Palette 
     };
     Palette {
         highlight_fg: highlight_fg.to_owned(),
+        highlight_selkey: highlight_fg.to_owned(),
         highlight_bg,
         notify_fg: fg.clone(),
         notify_border: border.clone(),
@@ -244,6 +248,8 @@ mod tests {
         assert_eq!("333333FF", dark.notify_bg);
         assert_eq!("881798FF", dark.highlight_bg);
         assert_eq!("FFFFFFFF", dark.highlight_fg);
+        // 藍色的編號在強調色上看不清楚
+        assert_eq!(dark.highlight_fg, dark.highlight_selkey);
         let light = palette(&following(), &system(WindowsTheme::Light, accent));
         assert_eq!("FAFAFAFF", light.bg);
         assert_eq!("000000FF", light.fg);
@@ -279,5 +285,6 @@ mod tests {
         assert_eq!("12345678", colors.bg);
         assert_eq!("ABCDEFFF", colors.highlight_bg);
         assert_eq!("87654321", colors.notify_bg);
+        assert_eq!(colors.selkey, colors.highlight_selkey);
     }
 }
