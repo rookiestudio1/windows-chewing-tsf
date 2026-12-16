@@ -34,6 +34,7 @@
 - `render_preedit` 已在 `tip/src/text_service/preedit.rs`，Task 8 沿用，不必再抽出。`set_composition_string` 改為接收 `CompositionString`，並多了 `first_attribute` 與 `anchor` 兩個欄位，`merge_pending` 要一併取用 `fresh` 的值。
 - 引擎對應在 `preedit::engine_kind`，Task 7 的 `remote::configure` 沿用。`conv_engine = 3` 時不論是否開啟即時候選都要回傳 `GoogleEngine`。
 - 即時候選模式套用遠端結果後，除了組字區，也要更新候選視窗。`Editor::apply_remote()` 已經以候選是否改變作為回傳值。
+- 中英混打：第一個候選含英文時，`accepts_remote` 為假，整段都不送遠端，也不套用結果。接上 Google 時要改成只送中文段。還沒認出是英文之前的字母會以注音送出，需要評估是否延遲送出。
 - 即時候選自動送出最前面的詞（`send_overflow`）時，還沒有像 `try_auto_commit` 一樣保留遠端的顯示結果，接上 Google 時要補。
 - 設定程式的原始碼建置與 `-PreferencesDir` 已完成，Task 10 沿用。設定程式把即時候選列為「模式」選單的一項（`src/instant.ts` 的 `MODES`、`modeOf`、`withMode`），設定檔仍分成 `instant_candidates` 與 `conv_engine`。Task 9 加入 Google 選詞時，要決定「即時候選＋Google」如何在同一個選單中選擇。
 

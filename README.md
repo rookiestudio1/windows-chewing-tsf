@@ -21,11 +21,33 @@ below it while you type. Tones can be omitted.
 - Space: end the current syllable.
 - Backspace: remove one symbol, or undo the last confirmed word.
 - Esc: discard everything.
+- Shift and a letter: start an English word. See below.
 
 Only layouts with one symbol per key are supported: standard, IBM, GinYieh, ET
 (41 keys), and the standard layout on Dvorak, Carpalx, Colemak, or Workman.
 Selections are not learned in this mode. Press Ctrl and a digit to add the last
 characters as a phrase.
+
+## English words
+
+On the standard layout (also on Dvorak, Carpalx, Colemak, or Workman) the same
+keys are read as English too, so there is no need to switch modes:
+
+- A known English word is listed first, unless the keys also spell exactly one
+  Chinese word. `google` gives "google"; `by` gives "日子" first, then "by".
+- Words of four letters or more are found inside a sentence, for example
+  "今天meeting改期".
+- Other letters are listed last on the first page. To type a name, hold Shift
+  for the first letter: `Claude`. A letter followed by complete bopomofo, such
+  as "T恤", stays Chinese.
+- Space ends an English word. It is only inserted between two English words.
+- Choosing an English word that was not first makes it first from then on.
+  Choosing the Chinese candidate instead undoes that. These words are kept in
+  `%USERPROFILE%\Chewing\v4\english_words.txt`, one per line, which can be
+  edited. Nothing is recorded when "自動學習常用詞" is off.
+
+A single capital letter now waits for Enter. The word list comes from SCOWL; see
+`src/editor/data/english-LICENSE.txt` in libchewing.
 
 # Colors
 
