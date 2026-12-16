@@ -4,10 +4,23 @@
 //! 由編輯器的狀態產生組字區的內容。
 
 use chewing::editor::{ConversionEngineKind, Editor, EditorOptions, InstantView};
+use chewing::input::{KeyState, KeyboardEvent};
 use chewing_tip_core::config::ChewingTsfConfig;
 use zhconv::{Variant, zhconv};
 
 use super::chewing::CompositionString;
+
+/// Shift＋字母是否直接交給編輯器，與後面的按鍵一起判斷是不是英文字。
+///
+/// 其他情況由前端暫時切換成英文模式，字母會立即成為固定的內容。
+pub(super) fn keeps_shift_letter(editor: &Editor, evt: &KeyboardEvent) -> bool {
+    evt.is_state_on(KeyState::Shift)
+        && !evt.is_state_on(KeyState::Control)
+        && !evt.is_state_on(KeyState::Alt)
+        && evt.ksym.is_atoz()
+        && !editor.is_selecting()
+        && editor.accepts_english_letters()
+}
 
 /// 設定與鍵盤對應的轉換引擎。
 ///
@@ -137,7 +150,10 @@ mod tests {
     };
     use chewing_tip_core::config::ChewingTsfConfig;
 
-    use super::{apply_layout_options, engine_kind, interrupted_text, render_preedit, utf16_len};
+    use super::{
+        apply_layout_options, engine_kind, interrupted_text, keeps_shift_letter, render_preedit,
+        utf16_len,
+    };
 
     const WORDS: &[(&str, &str)] = &[
         ("你好", "ㄋㄧˇ ㄏㄠˇ"),
@@ -320,5 +336,23 @@ mod tests {
         assert_eq!(0, utf16_len(""));
         assert_eq!(2, utf16_len("中國"));
         assert_eq!(3, utf16_len("𠊎人"));
+    }
+
+    #[test]
+    fn shift_letter_goes_to_editor_only_in_instant_mode() {
+        let shift_c = map_ascii(&QWERTY_MAP, b'C');
+        assert!(keeps_shift_letter(&editor(true), &shift_c));
+        assert!(!keeps_shift_letter(&editor(false), &shift_c));
+        for key in [b'c', b'!', b'5'] {
+            let event = map_ascii(&QWERTY_MAP, key);
+            assert!(!keeps_shift_letter(&editor(true), &event), "{key}");
+        }
+        let mut hsu = editor(true);
+        hsu.set_syllable_editor(Box::new(chewing::editor::zhuyin_layout::Hsu::new()));
+        assert!(!keeps_shift_letter(&hsu, &shift_c));
+        let mut english = editor(true);
+        english
+            .set_editor_options(|opt| opt.language_mode = chewing::editor::LanguageMode::English);
+        assert!(!keeps_shift_letter(&english, &shift_c));
     }
 }

@@ -57,7 +57,9 @@ use super::edit_session::{EndComposition, SelectionRect, SetCompositionString};
 use super::key_event::SystemKeyboardEvent;
 use super::lang_bar::LangBarButton;
 use super::menu::Menu;
-use super::preedit::{apply_layout_options, engine_kind, interrupted_text, render_preedit};
+use super::preedit::{
+    apply_layout_options, engine_kind, interrupted_text, keeps_shift_letter, render_preedit,
+};
 use super::resources::*;
 use super::theme::{Palette, SystemColors, ThemeDetector, WindowsTheme, palette};
 use super::ui_elements::{CandidateList, FilterKeyResult, Model, Notification, NotificationModel};
@@ -655,7 +657,7 @@ impl ChewingTextService {
                     && !(evt.is_state_on(KeyState::Control)
                         && self.cfg.chewing_tsf.easy_symbols_with_shift_ctrl)
                 {
-                    momentary_english_mode = true;
+                    momentary_english_mode = !keeps_shift_letter(&self.chewing_editor, &evt);
                     if self.cfg.chewing_tsf.upper_case_with_shift {
                         evt.is_state_on(KeyState::Shift)
                     } else {
