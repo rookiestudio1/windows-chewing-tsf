@@ -109,6 +109,8 @@ pub struct ChewingTsfConfig {
     pub cand_per_page: i32,
     pub font_size: i32,
     pub font_family: String,
+    /// 配色跟隨 Windows 的深淺色與強調色，不使用下面的顏色設定。
+    pub follow_system_colors: bool,
     pub font_fg_color: String,
     pub font_bg_color: String,
     pub font_highlight_fg_color: String,
@@ -167,6 +169,7 @@ impl Default for ChewingTsfConfig {
             cand_per_page: 9,
             font_size: 16,
             font_family: "Segoe UI".to_owned(),
+            follow_system_colors: false,
             font_fg_color: "000000FF".to_owned(),
             font_bg_color: "FAFAFAFF".to_owned(),
             font_highlight_fg_color: "FFFFFFFF".to_owned(),
@@ -880,5 +883,17 @@ mod test {
         let cfg: Config = toml::from_str("[chewing_tsf]\nconv_engine = 2\n").unwrap();
         assert!(!cfg.chewing_tsf.instant_candidates);
         assert_eq!(2, cfg.chewing_tsf.conv_engine);
+    }
+
+    #[test]
+    fn follow_system_colors_round_trip() {
+        let mut cfg = Config::default();
+        cfg.chewing_tsf.follow_system_colors = true;
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert!(cfg.chewing_tsf.follow_system_colors);
+        // 舊的設定檔沒有這個欄位，配色不可改變
+        let cfg: Config = toml::from_str("[chewing_tsf]\nconv_engine = 2\n").unwrap();
+        assert!(!cfg.chewing_tsf.follow_system_colors);
     }
 }

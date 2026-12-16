@@ -32,10 +32,10 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_LBI_INPUTMODE, GUID_PROP_ATTRIBUTE, ITfCompartmentMgr,
-    ITfCompositionSink, ITfContext, TF_ATTR_INPUT, TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE,
-    TF_ES_SYNC, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_BTN_MENU, TF_LS_DOT, TF_LS_SOLID,
-    TF_SD_READONLY,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_LBI_INPUTMODE, GUID_PROP_ATTRIBUTE,
+    ITfCompartmentMgr, ITfCompositionSink, ITfContext, TF_ATTR_INPUT, TF_DISPLAYATTRIBUTE,
+    TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_LBI_STYLE_BTN_BUTTON,
+    TF_LBI_STYLE_BTN_MENU, TF_LS_DOT, TF_LS_SOLID, TF_SD_READONLY,
 };
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfLangBarItemButton, ITfLangBarItemMgr, ITfThreadMgr,
@@ -59,7 +59,7 @@ use super::lang_bar::LangBarButton;
 use super::menu::Menu;
 use super::preedit::{apply_layout_options, engine_kind, interrupted_text, render_preedit};
 use super::resources::*;
-use super::theme::{ThemeDetector, WindowsTheme};
+use super::theme::{Palette, SystemColors, ThemeDetector, WindowsTheme, palette};
 use super::ui_elements::{CandidateList, FilterKeyResult, Model, Notification, NotificationModel};
 use crate::com::G_HINSTANCE;
 use crate::keybind::Keybinding;
@@ -701,8 +701,8 @@ impl ChewingTextService {
         } else {
             let mut key_handled = false;
             // 即時候選的反白由編輯器管理，方向鍵與 Enter 直接交給它
-            let instant = self.chewing_editor.instant_view().is_some()
-                && !self.chewing_editor.is_selecting();
+            let instant =
+                self.chewing_editor.instant_view().is_some() && !self.chewing_editor.is_selecting();
             if self.cfg.chewing_tsf.cursor_cand_list
                 && !instant
                 && let Some(candidate_list) = &self.candidate_list
@@ -966,7 +966,10 @@ impl ChewingTextService {
                 && let Err(error) = range.SetText(ecwrite, 0, &HSTRING::from(text))
             {
                 // 這個程式不允許寫入，只能保留注音
-                error!("unable to replace the interrupted composition: {:?}", error.code());
+                error!(
+                    "unable to replace the interrupted composition: {:?}",
+                    error.code()
+                );
             }
             // 焦點可能已經移到其他文件，要用組字區本身所在的文件
             let property = range
@@ -1264,13 +1267,14 @@ impl ChewingTextService {
                 view.GetWnd().unwrap_or_default()
             };
             let notification = Notification::new(hwnd, self.thread_mgr.clone())?;
+            let colors = current_palette(&self.cfg.chewing_tsf);
             notification.set_model(NotificationModel {
                 text: text.clone(),
                 font_family: HSTRING::from(&self.cfg.chewing_tsf.font_family),
                 font_size: self.cfg.chewing_tsf.font_size as f32,
-                fg_color: color_s(&self.cfg.chewing_tsf.notify_fg_color),
-                bg_color: color_s(&self.cfg.chewing_tsf.notify_bg_color),
-                border_color: color_s(&self.cfg.chewing_tsf.notify_border_color),
+                fg_color: color_s(&colors.notify_fg),
+                bg_color: color_s(&colors.notify_bg),
+                border_color: color_s(&colors.notify_border),
             });
             if let Ok(rect) = self.get_selection_rect(context) {
                 notification.set_position(rect.left + 50, rect.bottom + 50);
@@ -1769,18 +1773,29 @@ impl<'a> ReentrantOps<'a> {
     }
 }
 
+/// 目前應該使用的配色。每次顯示時重新讀取，Windows 的顏色改變後才會跟著變。
+fn current_palette(cfg: &ChewingTsfConfig) -> Palette {
+    let system = if cfg.follow_system_colors {
+        SystemColors::read()
+    } else {
+        SystemColors::default()
+    };
+    palette(cfg, &system)
+}
+
 /// 依設定的字型、配色與欄數建立空白的候選內容。
 fn styled_model(cfg: &ChewingTsfConfig) -> Model {
+    let colors = current_palette(cfg);
     Model {
         cand_per_row: cfg.cand_per_row as u32,
         font_family: HSTRING::from(&cfg.font_family),
         font_size: cfg.font_size as f32,
-        fg_color: color_s(&cfg.font_fg_color),
-        bg_color: color_s(&cfg.font_bg_color),
-        highlight_fg_color: color_s(&cfg.font_highlight_fg_color),
-        highlight_bg_color: color_s(&cfg.font_highlight_bg_color),
-        border_color: color_s(&cfg.cand_list_border_color),
-        selkey_color: color_s(&cfg.font_number_fg_color),
+        fg_color: color_s(&colors.fg),
+        bg_color: color_s(&colors.bg),
+        highlight_fg_color: color_s(&colors.highlight_fg),
+        highlight_bg_color: color_s(&colors.highlight_bg),
+        border_color: color_s(&colors.border),
+        selkey_color: color_s(&colors.selkey),
         ..Default::default()
     }
 }
