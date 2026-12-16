@@ -61,6 +61,7 @@ use super::preedit::{
     apply_layout_options, engine_kind, interrupted_text, keeps_shift_letter, render_preedit,
 };
 use super::resources::*;
+use super::shared_mode::{self, SHARED_LANG_MODE};
 use super::theme::{Palette, SystemColors, ThemeDetector, WindowsTheme, palette};
 use super::ui_elements::{CandidateList, FilterKeyResult, Model, Notification, NotificationModel};
 use crate::com::G_HINSTANCE;
@@ -108,7 +109,7 @@ impl ShiftKeyState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TsfLangMode {
+pub(super) enum TsfLangMode {
     Chinese,
     English,
     DisabledChinese,
@@ -121,6 +122,22 @@ impl TsfLangMode {
             self,
             TsfLangMode::DisabledChinese | TsfLangMode::DisabledEnglish
         )
+    }
+    pub(super) fn is_chinese(&self) -> bool {
+        matches!(self, TsfLangMode::Chinese | TsfLangMode::DisabledChinese)
+    }
+    /// 換成中文或英文，鍵盤關閉時維持關閉。
+    pub(super) fn with_chinese(self, chinese: bool) -> TsfLangMode {
+        match (self.is_disabled(), chinese) {
+            (false, true) => TsfLangMode::Chinese,
+            (false, false) => TsfLangMode::English,
+            (true, true) => TsfLangMode::DisabledChinese,
+            (true, false) => TsfLangMode::DisabledEnglish,
+        }
+    }
+    /// 啟用輸入法時的模式。`shared` 為共用的狀態，沒有時使用設定的預設值。
+    pub(super) fn initial(shared: Option<bool>, default_english: bool) -> TsfLangMode {
+        TsfLangMode::Chinese.with_chinese(shared.unwrap_or(!default_english))
     }
 }
 
@@ -186,6 +203,8 @@ pub(super) struct ChewingTextService {
 
     lang_mode: Cell<TsfLangMode>,
     pending_lang_mode_change: Cell<bool>,
+    /// 使用者切換了中英文，還沒有寫入共用的狀態。
+    pending_share: Cell<bool>,
 
     has_focus: bool,
     output_simp_chinese: bool,
@@ -345,6 +364,7 @@ impl ChewingTextService {
             composition: Default::default(),
             pending_edit: Weak::new(),
             pending_lang_mode_change: Cell::new(false),
+            pending_share: Cell::new(false),
         };
 
         // 必須先初始化中英文模式，init_openclose 才能依預設模式設定初始值
@@ -422,6 +442,10 @@ impl ChewingTextService {
             error!("on_thread_focus: {}", error.report());
         }
         self.apply_runtime_config()?;
+        // 使用者可能在其他程式切換過
+        if let Some(chinese) = self.shared_lang_mode() {
+            self.lang_mode.update(|mode| mode.with_chinese(chinese));
+        }
         self.sync_lang_mode(true)?;
         Ok(())
     }
@@ -1041,6 +1065,10 @@ impl ChewingTextService {
             } else {
                 TsfLangMode::English
             });
+            // 程式自行開關輸入法時不影響其他程式
+            if shared_mode::is_toggle_key_down() {
+                self.pending_share.set(true);
+            }
             self.sync_lang_mode(false)?;
         }
         Ok(())
@@ -1494,6 +1522,17 @@ impl ChewingTextService {
         Ok(())
     }
 
+    /// 是否與其他程式共用中英文狀態。由 Caps Lock 決定模式時不需要共用。
+    fn shares_lang_mode(&self) -> bool {
+        self.cfg.chewing_tsf.share_lang_mode && !self.cfg.chewing_tsf.enable_caps_lock
+    }
+
+    fn shared_lang_mode(&self) -> Option<bool> {
+        self.shares_lang_mode()
+            .then(|| shared_mode::load(&self.thread_mgr, &SHARED_LANG_MODE))
+            .flatten()
+    }
+
     pub(crate) fn should_sync_keyboard_openclose(&self) -> bool {
         self.cfg.chewing_tsf.sync_lang_mode_openclose
     }
@@ -1526,6 +1565,7 @@ impl ChewingTextService {
             TsfLangMode::DisabledEnglish => TsfLangMode::DisabledChinese,
             TsfLangMode::DisabledChinese => TsfLangMode::DisabledEnglish,
         });
+        self.pending_share.set(true);
         self.sync_lang_mode(true)?;
 
         if prev != self.lang_mode.get() {
@@ -1627,11 +1667,10 @@ impl ChewingTextService {
         unsafe {
             CheckMenuItem(self.popup_menu, ID_OUTPUT_SIMP_CHINESE, check_flag.0);
         }
-        self.lang_mode.set(if self.cfg.chewing_tsf.default_english {
-            TsfLangMode::English
-        } else {
-            TsfLangMode::Chinese
-        });
+        self.lang_mode.set(TsfLangMode::initial(
+            self.shared_lang_mode(),
+            self.cfg.chewing_tsf.default_english,
+        ));
         self.apply_runtime_config()?;
         self.chewing_editor.set_editor_options(|opt| {
             if self.cfg.chewing_tsf.default_full_space {
@@ -1750,6 +1789,14 @@ impl<'a> ReentrantOps<'a> {
             bail!("chewing_tip is not initialized");
         };
         debug!(force, pending_lang_mode_change=tip.pending_lang_mode_change.get(); "sync_keyboard_openclose");
+        if tip.pending_share.take() && tip.shares_lang_mode() {
+            let chinese = tip.lang_mode.get().is_chinese();
+            if let Err(error) =
+                shared_mode::store(&tip.thread_mgr, tip.tid, &SHARED_LANG_MODE, chinese)
+            {
+                debug!("unable to share lang mode: {error:#}");
+            }
+        }
         if !force && !tip.pending_lang_mode_change.get() {
             return Ok(());
         }

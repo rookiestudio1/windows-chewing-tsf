@@ -51,6 +51,14 @@ keys are read as English too, so there is no need to switch modes:
 A single capital letter now waits for Enter. The word list comes from SCOWL; see
 `src/editor/data/english-LICENSE.txt` in libchewing.
 
+# Chinese and English mode
+
+Switching to English in one program also applies to the other programs, and the
+other way around. Turn off "所有程式共用中英文狀態" in the preferences program to
+keep a separate mode for each program. The mode is kept until you sign out; after
+that, "預設以英文模式啟動" decides the first mode. When Caps Lock switches the mode,
+this option has no effect.
+
 # Colors
 
 Set "色彩佈景主題" to "跟隨 Windows" in the preferences program to use the app mode

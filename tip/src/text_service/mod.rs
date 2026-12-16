@@ -36,6 +36,7 @@ mod lang_bar;
 mod menu;
 mod preedit;
 mod resources;
+mod shared_mode;
 mod theme;
 mod ui_elements;
 

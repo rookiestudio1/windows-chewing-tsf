@@ -100,6 +100,8 @@ pub struct ChewingTsfConfig {
     pub advance_after_selection: bool,
     pub default_full_space: bool,
     pub default_english: bool,
+    /// 所有程式共用中英文狀態。關閉時各程式分開。
+    pub share_lang_mode: bool,
     pub output_simp_chinese: bool,
     pub sel_key_type: i32,
     pub conv_engine: i32,
@@ -161,6 +163,7 @@ impl Default for ChewingTsfConfig {
             advance_after_selection: true,
             default_full_space: false,
             default_english: false,
+            share_lang_mode: true,
             output_simp_chinese: false,
             sel_key_type: 0,
             conv_engine: 1,
@@ -895,5 +898,16 @@ mod test {
         // 舊的設定檔沒有這個欄位，配色不可改變
         let cfg: Config = toml::from_str("[chewing_tsf]\nconv_engine = 2\n").unwrap();
         assert!(!cfg.chewing_tsf.follow_system_colors);
+    }
+
+    #[test]
+    fn share_lang_mode_round_trip() {
+        let mut cfg = Config::default();
+        cfg.chewing_tsf.share_lang_mode = false;
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert!(!cfg.chewing_tsf.share_lang_mode);
+        let cfg: Config = toml::from_str("[chewing_tsf]\nconv_engine = 2\n").unwrap();
+        assert!(cfg.chewing_tsf.share_lang_mode, "預設開啟");
     }
 }
