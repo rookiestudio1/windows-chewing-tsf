@@ -29,7 +29,7 @@
   目錄不存在時改用 -ComponentsDir 內的 ChewingPreferences.exe。
 
 .PARAMETER UpdateVersion
-  依 git 紀錄重新產生版本檔（同 nix\version.sh），會修改版本控制中的
+  依 git 紀錄重新產生版本檔（同 nix\version.sh，但保證比目前的版本檔新），會修改版本控制中的
   tip\rc\version.rc、installer\version.json、installer\version.wxi。
 
 .PARAMETER VersionSuffix
@@ -101,6 +101,9 @@ function Get-GitVersion {
   $shallow = (& git rev-parse --is-shallow-repository).Trim()
   if ($shallow -ne 'false') { throw '淺層 clone 無法計算版本號' }
   $count = [int](& git rev-list --count --first-parent HEAD).Trim()
+  # 合併上游後，主線的提交數可能比已經安裝的版本小。版本變舊會無法升級，所以至少比上次多 1
+  $previous = Get-Content (Join-Path $Root 'installer\version.json') -Raw | ConvertFrom-Json
+  $count = [Math]::Max($count, [int]($previous.product_version -split '\.')[2] + 1)
   if ($count -ge 65536) { throw '提交數超過 MSI 版本欄位上限' }
   $date = (& git log -1 --format=%cs).Trim()
   $yy = $date.Substring(2, 2)

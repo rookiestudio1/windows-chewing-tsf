@@ -19,6 +19,7 @@ use windows::Win32::UI::TextServices::{
 use windows_core::{BOOL, HSTRING, Interface, Param, Result, implement};
 
 use super::chewing::CompositionString;
+use super::preedit::utf16_len;
 use super::ui_elements::CandidateList;
 
 pub(crate) fn request_edit_session(
@@ -132,7 +133,7 @@ fn move_below(
     }
     // 有些程式在排版完成前會回報空白的位置
     if rect != RECT::default() {
-        list.follow(rect.left, rect.bottom);
+        list.follow(rect);
     }
     Ok(())
 }
@@ -170,7 +171,7 @@ impl ITfEditSession_Impl for SetCompositionString_Impl {
                 let mut moved = 0;
                 range.ShiftStart(
                     ec,
-                    pending.commit.chars().count() as i32,
+                    utf16_len(&pending.commit) as i32,
                     &mut moved,
                     ptr::null(),
                 )?;

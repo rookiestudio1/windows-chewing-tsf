@@ -347,7 +347,18 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
         Ok(())
     }
     fn OnKillThreadFocus(&self) -> Result<()> {
+        let _fp = FpGuard::enter();
         debug!("on_kill_thread_focus");
+        {
+            let Ok(mut borrowed_ts) = self.inner.try_borrow_mut() else {
+                debug!("nested borrow - abort on_kill_thread_focus");
+                return Ok(());
+            };
+            if let Some(ts) = borrowed_ts.as_mut() {
+                ts.on_kill_thread_focus();
+            }
+        }
+        self.tail_handler();
         Ok(())
     }
 }

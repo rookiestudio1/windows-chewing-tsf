@@ -49,11 +49,15 @@ pub(super) fn interrupted_text(editor: &Editor, simplified: bool) -> Option<Stri
     })
 }
 
+/// TSF 的位置以 UTF-16 單位計算，罕用字佔兩個單位。
+pub(super) fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 /// 已確認的文字與未確認的注音各一段。位置以 UTF-16 單位計算。
 fn render_instant(view: InstantView) -> CompositionString {
-    let len = |text: &str| text.encode_utf16().count();
-    let confirmed = len(&view.preedit[..view.confirmed_len]);
-    let cursor = len(&view.preedit);
+    let confirmed = utf16_len(&view.preedit[..view.confirmed_len]);
+    let cursor = utf16_len(&view.preedit);
     let segments = [(0, confirmed), (confirmed, cursor)]
         .into_iter()
         .filter(|(start, end)| start < end)
@@ -133,7 +137,7 @@ mod tests {
     };
     use chewing_tip_core::config::ChewingTsfConfig;
 
-    use super::{apply_layout_options, engine_kind, interrupted_text, render_preedit};
+    use super::{apply_layout_options, engine_kind, interrupted_text, render_preedit, utf16_len};
 
     const WORDS: &[(&str, &str)] = &[
         ("你好", "ㄋㄧˇ ㄏㄠˇ"),
@@ -309,5 +313,12 @@ mod tests {
         type_keys(&mut ed, "5eb");
         ed.clear();
         assert_eq!(None, interrupted_text(&ed, false));
+    }
+
+    #[test]
+    fn committed_length_is_in_utf16_units() {
+        assert_eq!(0, utf16_len(""));
+        assert_eq!(2, utf16_len("中國"));
+        assert_eq!(3, utf16_len("𠊎人"));
     }
 }

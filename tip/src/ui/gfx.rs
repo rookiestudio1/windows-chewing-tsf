@@ -171,7 +171,14 @@ pub(crate) fn get_dpi_for_point(point: POINT) -> f32 {
     }
 }
 
-pub(crate) fn clamp_point_to_monitor(mut x: i32, mut y: i32, w: i32, h: i32) -> (i32, i32) {
+/// `above` 為下方放不下時可以改用的位置。
+pub(crate) fn clamp_point_to_monitor(
+    mut x: i32,
+    mut y: i32,
+    w: i32,
+    h: i32,
+    above: Option<i32>,
+) -> (i32, i32) {
     // Ensure that the window does not fall outside of the screen.
     let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
     let mut mi = MONITORINFO {
@@ -181,15 +188,32 @@ pub(crate) fn clamp_point_to_monitor(mut x: i32, mut y: i32, w: i32, h: i32) -> 
     // Reinitialize rectangle if we can get the monitor bound
     unsafe {
         if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-            let rc = mi.rcWork;
-            let w = w.min(rc.right);
-            let h = h.min(rc.bottom);
-            x = x.clamp(rc.left, rc.right - w);
-            y = y.clamp(rc.top, rc.bottom - h);
+            (x, y) = place_in_work_area(x, y, w, h, mi.rcWork, above);
         }
     }
 
     (x, y)
+}
+
+/// 讓視窗留在工作區內。下方放不下而且 `above` 放得下時，改放在 `above`。
+fn place_in_work_area(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work: RECT,
+    above: Option<i32>,
+) -> (i32, i32) {
+    let w = w.min(work.right);
+    let h = h.min(work.bottom);
+    let y = match above {
+        Some(above) if y + h > work.bottom && above >= work.top => above,
+        _ => y,
+    };
+    (
+        x.clamp(work.left, work.right - w),
+        y.clamp(work.top, work.bottom - h),
+    )
 }
 
 pub fn color_s(rgb: &str) -> D2D1_COLOR_F {
@@ -225,9 +249,9 @@ impl Clone for GfxError {
 
 #[cfg(test)]
 mod test {
-    use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+    use windows::Win32::{Foundation::RECT, Graphics::Direct2D::Common::D2D1_COLOR_F};
 
-    use super::color_s;
+    use super::{color_s, place_in_work_area};
 
     pub fn color_f(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
         D2D1_COLOR_F { r, g, b, a }
@@ -245,5 +269,23 @@ mod test {
     fn color_alpha_only() {
         assert_eq!(color_f(0.0, 0.0, 1.0, 1.0), color_s("0000FFFF"));
         assert_eq!(color_f(0.0, 0.0, 0.0, 1.0), color_s("000000FF"));
+    }
+
+    #[test]
+    fn window_moves_above_text_when_there_is_no_room_below() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 800,
+        };
+        // 放得下時在下方
+        assert_eq!((10, 500), place_in_work_area(10, 500, 200, 100, work, Some(380)));
+        // 放不下時移到文字上方，不可蓋住文字
+        assert_eq!((10, 640), place_in_work_area(10, 760, 200, 100, work, Some(640)));
+        // 上方也放不下，或沒有指定時，只確保留在螢幕內
+        assert_eq!((10, 700), place_in_work_area(10, 760, 200, 100, work, Some(-5)));
+        assert_eq!((10, 700), place_in_work_area(10, 760, 200, 100, work, None));
+        assert_eq!((800, 0), place_in_work_area(990, -20, 200, 100, work, None));
     }
 }

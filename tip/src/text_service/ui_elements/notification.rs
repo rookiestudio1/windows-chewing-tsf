@@ -129,7 +129,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         pos.cx = cx as i32;
                         pos.cy = cy as i32;
                         if !pos.flags.contains(SWP_NOMOVE) {
-                            (pos.x, pos.y) = clamp_point_to_monitor(x, y, pos.cx, pos.cy);
+                            (pos.x, pos.y) = clamp_point_to_monitor(x, y, pos.cx, pos.cy, None);
                         }
                     }
                 }

@@ -32,8 +32,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_LBI_INPUTMODE, ITfCompartmentMgr, ITfCompositionSink,
-    ITfContext, TF_ATTR_INPUT, TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_LBI_INPUTMODE, GUID_PROP_ATTRIBUTE, ITfCompartmentMgr,
+    ITfCompositionSink, ITfContext, TF_ATTR_INPUT, TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE,
     TF_ES_SYNC, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_BTN_MENU, TF_LS_DOT, TF_LS_SOLID,
     TF_SD_READONLY,
 };
@@ -390,6 +390,24 @@ impl ChewingTextService {
         }
         self.hide_candidates();
         self.hide_message();
+    }
+
+    /// 使用者切換到其他程式。
+    ///
+    /// 回來時編輯器會重建，而且候選視窗一直開著，所以即時候選要在這時結束組字。
+    /// 不一定會另外收到 `on_kill_focus`，兩者都收到時第二次沒有內容可處理。
+    pub(super) fn on_kill_thread_focus(&mut self) {
+        if self.chewing_editor.instant_view().is_none() {
+            return;
+        }
+        let context = self
+            .composition
+            .borrow()
+            .as_ref()
+            .and_then(|composition| unsafe { composition.GetRange().ok()?.GetContext().ok() });
+        let has_focus = self.has_focus;
+        self.on_kill_focus(context);
+        self.has_focus = has_focus;
     }
 
     pub(super) fn on_focus(&mut self) {
@@ -906,6 +924,12 @@ impl ChewingTextService {
         ecwrite: u32,
         composition: &ITfComposition,
     ) -> Result<()> {
+        if self.chewing_editor.instant_view().is_some() {
+            let replaced = self.replace_interrupted(ecwrite, composition);
+            // 不論能否寫入都要清理，否則候選視窗會留著，下次打字也會重複送出
+            self.on_composition_terminated_tail()?;
+            return replaced;
+        }
         unsafe {
             let composition_range = composition
                 .GetRange()
@@ -917,13 +941,6 @@ impl ChewingTextService {
             let context = doc_mgr
                 .GetTop()
                 .context("failed to get current ITfContext")?;
-
-            if let Some(text) = interrupted_text(&self.chewing_editor, self.output_simp_chinese)
-                && let Err(error) = composition_range.SetText(ecwrite, 0, &HSTRING::from(text))
-            {
-                // 這個程式不允許寫入，只能保留注音
-                error!("unable to replace the interrupted composition: {:?}", error.code());
-            }
 
             // When a composition is interrupted by the application we only need to
             // clear the display attributes. When I tested this, clearing the display attribute
@@ -939,6 +956,27 @@ impl ChewingTextService {
                 .inspect_err(|_| debug!("failed to clear display attribute"))?;
         }
         self.on_composition_terminated_tail()
+    }
+
+    /// 即時候選的組字區是注音，被中斷時換成組好的字並清除底線。
+    fn replace_interrupted(&self, ecwrite: u32, composition: &ITfComposition) -> Result<()> {
+        unsafe {
+            let range = composition.GetRange()?;
+            if let Some(text) = interrupted_text(&self.chewing_editor, self.output_simp_chinese)
+                && let Err(error) = range.SetText(ecwrite, 0, &HSTRING::from(text))
+            {
+                // 這個程式不允許寫入，只能保留注音
+                error!("unable to replace the interrupted composition: {:?}", error.code());
+            }
+            // 焦點可能已經移到其他文件，要用組字區本身所在的文件
+            let property = range
+                .GetContext()
+                .and_then(|context| context.GetProperty(&GUID_PROP_ATTRIBUTE));
+            if let Err(error) = property.and_then(|it| it.Clear(ecwrite, &range)) {
+                debug!("failed to clear display attribute: {:?}", error.code());
+            }
+        }
+        Ok(())
     }
 
     /// 在其他編輯工作階段中被中斷，事後才處理。此時沒有寫入權限，無法取代注音。
@@ -1292,7 +1330,7 @@ impl ChewingTextService {
                 candidate_list.show();
                 // 之後由寫入組字區的工作階段移到注音的開頭
                 if is_new && let Ok(rect) = self.get_selection_rect(context) {
-                    candidate_list.follow(rect.left, rect.bottom);
+                    candidate_list.follow(rect);
                 } else {
                     candidate_list.resize();
                 }

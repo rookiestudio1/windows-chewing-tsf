@@ -18,7 +18,7 @@ use taffy::{
     tree::NodeId,
 };
 use windows::Win32::{
-    Foundation::{E_FAIL, E_INVALIDARG, HINSTANCE, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
+    Foundation::{E_FAIL, E_INVALIDARG, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM},
     Graphics::{
         Direct2D::{
             Common::D2D1_COLOR_F, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
@@ -79,6 +79,8 @@ pub(crate) struct CandidateList {
 struct CandidateListInner {
     model: RefCell<Model>,
     view: RefCell<View>,
+    /// 下方放不下時要避開的文字上緣。只有即時候選會設定。
+    text_top: Cell<Option<i32>>,
 }
 
 #[derive(Default)]
@@ -155,7 +157,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         pos.cx = cx as i32;
                         pos.cy = cy as i32;
                         if !pos.flags.contains(SWP_NOMOVE) {
-                            (pos.x, pos.y) = clamp_point_to_monitor(x, y, pos.cx, pos.cy);
+                            // 面板下緣對齊文字上緣，扣掉陰影的寬度
+                            let above = this.text_top.get().map(|top| top - pos.cy + (pos.y - y));
+                            (pos.x, pos.y) =
+                                clamp_point_to_monitor(x, y, pos.cx, pos.cy, above);
                         }
                     }
                 }
@@ -592,6 +597,7 @@ impl CandidateList {
         let inner = Rc::new(CandidateListInner {
             model: RefCell::new(Model::default()),
             view: RefCell::new(View::Dummy),
+            text_top: Cell::new(None),
         });
         let candidate_list = CandidateList {
             thread_mgr,
@@ -711,21 +717,22 @@ impl CandidateList {
         let sel = self.current_sel();
         self.inner.model.borrow().items[sel].clone()
     }
-    /// 移到新的位置。已經結束顯示時不做事。
-    pub(crate) fn follow(&self, x: i32, y: i32) {
+    /// 移到 `text` 的下方，放不下時移到上方。已經結束顯示時不做事。
+    pub(crate) fn follow(&self, text: RECT) {
+        self.inner.text_top.set(Some(text.top));
+        self.position.set((text.left, text.bottom));
+        self.resize();
+    }
+    /// 位置不變，依目前的內容調整大小。
+    pub(crate) fn resize(&self) {
         if !self.ended.get() {
+            let (x, y) = self.position.get();
             self.set_position(x, y);
             // HACK set position again to use correct DPI setting
             self.set_position(x, y);
         }
     }
-    /// 位置不變，依目前的內容調整大小。
-    pub(crate) fn resize(&self) {
-        let (x, y) = self.position.get();
-        self.follow(x, y);
-    }
     pub(crate) fn set_position(&self, x: i32, y: i32) {
-        self.position.set((x, y));
         let view = self.inner.view.borrow();
         if let Some(window) = view.window() {
             window.set_position(x, y);
