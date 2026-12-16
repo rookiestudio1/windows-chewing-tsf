@@ -7,6 +7,8 @@ All notable changes to this project will be documented in this file.
 ### 🚀 Features
 
 - tip: add new option for switching mode with only left or right shift
+- tip: new "instant candidates" mode. The bopomofo stays in the composition and
+  candidates are listed while typing, similar to phone keyboards.
 
 ### 🐛 Bug Fixes
 

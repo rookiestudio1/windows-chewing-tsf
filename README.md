@@ -8,6 +8,25 @@ Implement chewing in Windows via Text Services Framework:
 
 All parts are licensed under GPL-3.0-or-later license.
 
+# Instant Candidates
+
+Turn on "即時候選" in the preferences program to type the way phone keyboards
+do. The bopomofo stays visible in the document and the conversion is listed
+below it while you type. Tones can be omitted.
+
+- Arrow keys, Page Up/Down, Home: move the highlight.
+- Enter: confirm the highlighted candidate. A candidate that covers everything
+  typed is sent to the application. A leading word is fixed first, and the rest
+  of the bopomofo can still be converted.
+- Space: end the current syllable.
+- Backspace: remove one symbol, or undo the last confirmed word.
+- Esc: discard everything.
+
+Only layouts with one symbol per key are supported: standard, IBM, GinYieh, ET
+(41 keys), and the standard layout on Dvorak, Carpalx, Colemak, or Workman.
+Selections are not learned in this mode. Press Ctrl and a digit to add the last
+characters as a phrase.
+
 # Development
 
 ## Tool Requirements

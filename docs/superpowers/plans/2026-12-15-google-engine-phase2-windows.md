@@ -27,6 +27,16 @@
 - 所有 TSF 進入點：要求編輯工作階段時不可持有 `TextService::inner` 的借用。唯一例外是 `DoEditSession` 完全不碰 `inner` 的同步唯讀工作階段（既有的 `SelectionRect` 與 Task 7 的 `InputScopes`）；回呼內用 `try_borrow_mut`，不可 `unwrap`。恐慌會讓使用者的 App 當掉。
 - 安裝 MSI 會取代使用者正在使用的輸入法，而且需要系統管理員權限，一律由使用者確認後執行。
 
+## 即時候選模式完成後的調整（2026-12-16）
+
+`docs/superpowers/plans/2026-12-16-instant-candidates.md` 先完成，執行本計畫時以下內容以現有程式為準：
+
+- `render_preedit` 已在 `tip/src/text_service/preedit.rs`，Task 8 沿用，不必再抽出。`set_composition_string` 改為接收 `CompositionString`，並多了 `first_attribute` 與 `anchor` 兩個欄位，`merge_pending` 要一併取用 `fresh` 的值。
+- 引擎對應在 `preedit::engine_kind`，Task 7 的 `remote::configure` 沿用。`conv_engine = 3` 時不論是否開啟即時候選都要回傳 `GoogleEngine`。
+- 即時候選模式套用遠端結果後，除了組字區，也要更新候選視窗。`Editor::apply_remote()` 已經以候選是否改變作為回傳值。
+- 即時候選自動送出最前面的詞（`send_overflow`）時，還沒有像 `try_auto_commit` 一樣保留遠端的顯示結果，接上 Google 時要補。
+- 設定程式的原始碼建置與 `-PreferencesDir` 已完成，Task 10 沿用。設定程式開啟即時候選時會停用「模式」選單，Task 9 要改成仍可選擇 Google 選詞。
+
 ## Review Focus
 
 1. 在密碼欄輸入時切換視窗再回來（`on_thread_focus` 會重建 `Editor`）：不可因為重建而恢復查詢。→ Task 7 `rebuilt_editor_stays_suspended`
