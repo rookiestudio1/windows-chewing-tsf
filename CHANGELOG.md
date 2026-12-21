@@ -8,13 +8,21 @@ All notable changes to this project will be documented in this file.
 
 - tip: add new option for switching mode with only left or right shift
 - tip: new "instant candidates" mode. The bopomofo stays in the composition and
-  candidates are listed while typing, similar to phone keyboards.
+  candidates are listed while typing, similar to phone keyboards. It is always on,
+  and the mode menu is hidden in the preferences program.
 - tip: type English words in the "instant candidates" mode without switching
   modes. A single capital letter is no longer sent until Enter is pressed.
 - tip: the candidate and notification windows can follow the light or dark mode
   and the accent color of Windows.
 - tip: all programs share the Chinese or English mode. Turn off "所有程式共用中英文狀態"
   in the preferences program to keep a separate mode for each program.
+
+### ⚠️ Removed
+
+- tip: remove the keyboard layouts that do not support instant candidates: Hsu,
+  ET 26 keys, Dvorak Hsu, Dachen 26 keys, Hanyu Pinyin, THL Pinyin, and MPS2
+  Pinyin. Settings that use them fall back to the standard layout. The shortcut
+  that switches between the standard and Hsu layouts is also removed.
 
 ### 🐛 Bug Fixes
 

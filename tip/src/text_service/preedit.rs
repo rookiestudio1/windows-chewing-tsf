@@ -139,7 +139,10 @@ fn render_normal(editor: &Editor) -> CompositionString {
 mod tests {
     use chewing::{
         dictionary::StringTable,
-        editor::{ConversionEngineKind, Editor, EditorBuilder, EditorOptions},
+        editor::{
+            ConversionEngineKind, Editor, EditorBuilder, EditorOptions,
+            zhuyin_layout::KeyboardLayoutCompat,
+        },
         input::{
             KeyboardEvent,
             keymap::{QWERTY_MAP, map_ascii},
@@ -148,8 +151,9 @@ mod tests {
         user::UserDict,
         zhuyin::Syllable,
     };
-    use chewing_tip_core::config::ChewingTsfConfig;
+    use chewing_tip_core::config::{ChewingTsfConfig, SUPPORTED_KEYBOARD_LAYOUTS};
 
+    use super::super::chewing::syl_editor_from_kbtype;
     use super::{
         apply_layout_options, engine_kind, interrupted_text, keeps_shift_letter, render_preedit,
         utf16_len,
@@ -286,6 +290,17 @@ mod tests {
                     assert_eq!(want, engine_kind(&cfg, supported));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_keyboard_supports_instant_candidates() {
+        for layout in SUPPORTED_KEYBOARD_LAYOUTS {
+            let kbtype = KeyboardLayoutCompat::try_from(layout as u8).unwrap();
+            assert!(
+                syl_editor_from_kbtype(kbtype).supports_toneless(),
+                "鍵盤 {layout}"
+            );
         }
     }
 

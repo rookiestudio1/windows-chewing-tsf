@@ -230,7 +230,7 @@ $externals = @('chewing-editor.exe', 'WebView2Loader.dll')
 if (-not $BuildPreferences) {
   $externals += 'ChewingPreferences.exe'
   Write-Warning "找不到設定程式原始碼：$PreferencesDir，改用 $ComponentsDir 內的版本"
-  Write-Warning '這個版本的設定程式可能沒有即時候選選項，存檔會關閉這項設定'
+  Write-Warning '這個版本的設定程式可能仍有「模式」選單，但輸入法固定使用即時候選'
 } elseif (-not $SkipBuild -and -not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
   throw '找不到 npm，無法編譯設定程式'
 }

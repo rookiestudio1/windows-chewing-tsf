@@ -10,9 +10,9 @@ All parts are licensed under GPL-3.0-or-later license.
 
 # Instant Candidates
 
-Set "模式" to "即時候選" in the preferences program to type the way phone
-keyboards do. The bopomofo stays visible in the document and the conversion is listed
-below it while you type. Tones can be omitted.
+Typing works the way phone keyboards do. This is always on. The bopomofo stays
+visible in the document and the conversion is listed below it while you type.
+Tones can be omitted.
 
 - Arrow keys, Page Up/Down, Home: move the highlight.
 - Enter: confirm the highlighted candidate. A candidate that covers everything
@@ -25,6 +25,7 @@ below it while you type. Tones can be omitted.
 
 Only layouts with one symbol per key are supported: standard, IBM, GinYieh, ET
 (41 keys), and the standard layout on Dvorak, Carpalx, Colemak, or Workman.
+Other layouts are no longer offered, and settings that use them fall back to standard.
 Selections are not learned in this mode. Press Ctrl and a digit to add the last
 characters as a phrase.
 

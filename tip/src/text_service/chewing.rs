@@ -15,7 +15,7 @@ use chewing::editor::{
 };
 use chewing::input::keycode::Keycode;
 use chewing::input::keymap::{
-    DVORAK_MAP, INVERTED_COLEMAK_DH_ANSI_MAP, INVERTED_COLEMAK_DH_ORTH_MAP, INVERTED_COLEMAK_MAP,
+    INVERTED_COLEMAK_DH_ANSI_MAP, INVERTED_COLEMAK_DH_ORTH_MAP, INVERTED_COLEMAK_MAP,
     INVERTED_DVORAK_MAP, INVERTED_QGMLWY_MAP, INVERTED_WORKMAN_MAP,
 };
 use chewing::input::keysym::{Keysym, SYM_CAPSLOCK, SYM_LEFTSHIFT, SYM_RIGHTSHIFT, SYM_SPACE};
@@ -211,7 +211,6 @@ pub(super) struct ChewingTextService {
     lshift_key_state: ShiftKeyState,
     rshift_key_state: ShiftKeyState,
     cfg: Config,
-    kbtype: KeyboardLayoutCompat,
     keymap: KeymapOp,
     keybindings: Vec<Keybinding>,
     chewing_editor: Editor,
@@ -351,7 +350,6 @@ impl ChewingTextService {
             lshift_key_state: ShiftKeyState::Up,
             rshift_key_state: ShiftKeyState::Up,
             cfg,
-            kbtype: KeyboardLayoutCompat::Default,
             keymap: KeymapOp::None,
             keybindings: vec![],
             chewing_editor: editor,
@@ -638,9 +636,6 @@ impl ChewingTextService {
             match keybinding.action.as_str() {
                 "toggle_simplified_chinese" => {
                     self.toggle_simp_chinese()?;
-                }
-                "toggle_hsu_keyboard" => {
-                    self.toggle_hsu_keyboard(context)?;
                 }
                 "text" => {
                     if !self.chewing_editor.is_empty()
@@ -1453,50 +1448,6 @@ impl ChewingTextService {
         Ok(())
     }
 
-    fn toggle_hsu_keyboard(&mut self, context: &ITfContext) -> Result<()> {
-        // 即時候選只支援其中一種鍵盤，組字內容無法互通，先送出目前的內容
-        let text = if self.cfg.chewing_tsf.instant_candidates {
-            let editor = &self.chewing_editor;
-            let normal = || (!editor.is_empty()).then(|| editor.display());
-            editor.instant_final_text().or_else(normal)
-        } else {
-            None
-        };
-        if let Some(text) = text {
-            self.chewing_editor.clear();
-            self.hide_candidates();
-            self.update_preedit(context, text)?;
-        }
-        if self.kbtype == KeyboardLayoutCompat::Hsu {
-            self.kbtype = KeyboardLayoutCompat::Default;
-            self.keymap = keymap_from_kbtype(self.kbtype);
-            set_keyboard(
-                &mut self.chewing_editor,
-                &self.cfg.chewing_tsf,
-                KeyboardLayoutCompat::Default,
-            );
-            self.show_message(
-                context,
-                &HSTRING::from("標準鍵盤"),
-                Duration::from_millis(500),
-            )?;
-        } else {
-            self.kbtype = KeyboardLayoutCompat::Hsu;
-            self.keymap = keymap_from_kbtype(self.kbtype);
-            set_keyboard(
-                &mut self.chewing_editor,
-                &self.cfg.chewing_tsf,
-                KeyboardLayoutCompat::Hsu,
-            );
-            self.show_message(
-                context,
-                &HSTRING::from("許氏鍵盤"),
-                Duration::from_millis(500),
-            )?;
-        }
-        Ok(())
-    }
-
     fn sync_lang_mode(&self, internal: bool) -> Result<()> {
         debug!("set pending_lang_mode_change to {internal}");
         self.pending_lang_mode_change.set(internal);
@@ -1683,9 +1634,9 @@ impl ChewingTextService {
     /// Applys config changes that should be effective at runtime
     fn apply_runtime_config(&mut self) -> Result<()> {
         let cfg = &self.cfg.chewing_tsf;
-        self.kbtype = KeyboardLayoutCompat::try_from(cfg.keyboard_layout as u8)
+        let kbtype = KeyboardLayoutCompat::try_from(cfg.keyboard_layout as u8)
             .unwrap_or(KeyboardLayoutCompat::Default);
-        self.keymap = keymap_from_kbtype(self.kbtype);
+        self.keymap = keymap_from_kbtype(kbtype);
         if cfg.simulate_english_layout != 0 {
             let sim = SimulatedKeyboard::from(cfg.simulate_english_layout);
             self.keymap = sim.into();
@@ -1858,33 +1809,22 @@ fn set_keyboard(editor: &mut Editor, cfg: &ChewingTsfConfig, kbtype: KeyboardLay
     editor.set_editor_options(|opt| opt.conversion_engine = engine);
 }
 
-fn syl_editor_from_kbtype(kbtype: KeyboardLayoutCompat) -> Box<dyn SyllableEditor> {
+/// 鍵盤對應的音節編輯器。
+///
+/// 讀取設定時已經排除不支援即時候選的鍵盤，其餘都是換了英文排列的標準鍵盤。
+pub(super) fn syl_editor_from_kbtype(kbtype: KeyboardLayoutCompat) -> Box<dyn SyllableEditor> {
     use zhuyin_layout::*;
     match kbtype {
-        KeyboardLayoutCompat::Default => Box::new(Standard::new()),
-        KeyboardLayoutCompat::Hsu => Box::new(Hsu::new()),
         KeyboardLayoutCompat::Ibm => Box::new(Ibm::new()),
         KeyboardLayoutCompat::GinYieh => Box::new(GinYieh::new()),
         KeyboardLayoutCompat::Et => Box::new(Et::new()),
-        KeyboardLayoutCompat::Et26 => Box::new(Et26::new()),
-        KeyboardLayoutCompat::Dvorak => Box::new(Standard::new()),
-        KeyboardLayoutCompat::DvorakHsu => Box::new(Hsu::new()),
-        KeyboardLayoutCompat::DachenCp26 => Box::new(DaiChien26::new()),
-        KeyboardLayoutCompat::HanyuPinyin => Box::new(Pinyin::hanyu()),
-        KeyboardLayoutCompat::ThlPinyin => Box::new(Pinyin::thl()),
-        KeyboardLayoutCompat::Mps2Pinyin => Box::new(Pinyin::mps2()),
-        KeyboardLayoutCompat::Carpalx
-        | KeyboardLayoutCompat::ColemakDhAnsi
-        | KeyboardLayoutCompat::ColemakDhOrth
-        | KeyboardLayoutCompat::Workman
-        | KeyboardLayoutCompat::Colemak => Box::new(Standard::new()),
+        _ => Box::new(Standard::new()),
     }
 }
 
 fn keymap_from_kbtype(kbtype: KeyboardLayoutCompat) -> KeymapOp {
     match kbtype {
         KeyboardLayoutCompat::Dvorak => KeymapOp::Ksym(&INVERTED_DVORAK_MAP),
-        KeyboardLayoutCompat::DvorakHsu => KeymapOp::Ksym(&DVORAK_MAP),
         KeyboardLayoutCompat::Carpalx => KeymapOp::Ksym(&INVERTED_QGMLWY_MAP),
         KeyboardLayoutCompat::ColemakDhAnsi => KeymapOp::Ksym(&INVERTED_COLEMAK_DH_ANSI_MAP),
         KeyboardLayoutCompat::ColemakDhOrth => KeymapOp::Ksym(&INVERTED_COLEMAK_DH_ORTH_MAP),

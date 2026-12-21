@@ -8,7 +8,7 @@ use std::{
 use chewing::SearchPath;
 use log::error;
 use scoped_error::{expect_error, expect_error_fn, impl_context_error};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tempfile::NamedTempFile;
 use windows::{
     Win32::{
@@ -59,6 +59,33 @@ pub fn in_msix() -> bool {
     true
 }
 
+/// 可以選用的鍵盤，都支援即時候選。編號與 libchewing 的 `KeyboardLayoutCompat` 相同。
+///
+/// 一鍵代表多個符號的鍵盤與拼音無法自動切開音節，不提供選用。
+pub const SUPPORTED_KEYBOARD_LAYOUTS: [i32; 10] = [0, 2, 3, 4, 6, 12, 13, 14, 15, 16];
+
+/// 已經移除的快捷鍵動作：切換標準或許氏鍵盤。
+const REMOVED_KEYBIND_ACTION: &str = "toggle_hsu_keyboard";
+
+/// 舊設定選了不再提供的鍵盤時，改用標準鍵盤。
+fn supported_keyboard_layout(layout: i32) -> i32 {
+    if SUPPORTED_KEYBOARD_LAYOUTS.contains(&layout) {
+        layout
+    } else {
+        0
+    }
+}
+
+fn deserialize_keyboard_layout<'de, D: Deserializer<'de>>(de: D) -> Result<i32, D::Error> {
+    i32::deserialize(de).map(supported_keyboard_layout)
+}
+
+fn deserialize_keybind<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<KeybindValue>, D::Error> {
+    let mut keybind = Vec::<KeybindValue>::deserialize(de)?;
+    keybind.retain(|it| it.action != REMOVED_KEYBIND_ACTION);
+    Ok(keybind)
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -106,6 +133,9 @@ pub struct ChewingTsfConfig {
     pub sel_key_type: i32,
     pub conv_engine: i32,
     /// 即時候選：組字區顯示注音，並隨時列出候選。
+    ///
+    /// 固定開啟。讀取時略過設定檔的值，一律使用預設值，舊設定檔選了其他模式也會開啟。
+    #[serde(skip_deserializing)]
     pub instant_candidates: bool,
     pub cand_per_row: i32,
     pub cand_per_page: i32,
@@ -122,9 +152,11 @@ pub struct ChewingTsfConfig {
     pub notify_fg_color: String,
     pub notify_bg_color: String,
     pub notify_border_color: String,
+    #[serde(deserialize_with = "deserialize_keyboard_layout")]
     pub keyboard_layout: i32,
     pub simulate_english_layout: i32,
     pub sync_lang_mode_openclose: bool,
+    #[serde(deserialize_with = "deserialize_keybind")]
     pub keybind: Vec<KeybindValue>,
     pub auto_check_update_channel: String,
     #[serde(skip)]
@@ -167,7 +199,7 @@ impl Default for ChewingTsfConfig {
             output_simp_chinese: false,
             sel_key_type: 0,
             conv_engine: 1,
-            instant_candidates: false,
+            instant_candidates: true,
             cand_per_row: 3,
             cand_per_page: 9,
             font_size: 16,
@@ -300,7 +332,7 @@ impl Config {
 
             // Load custom value from the registry
             if let Ok(value) = reg_get_i32(&key, "KeyboardLayout") {
-                cfg.keyboard_layout = value;
+                cfg.keyboard_layout = supported_keyboard_layout(value);
             }
             if let Ok(value) = reg_get_i32(&key, "SimulateEnglishLayout") {
                 cfg.simulate_english_layout = value;
@@ -453,6 +485,7 @@ impl Config {
                 cfg.keybind = values
                     .into_iter()
                     .flat_map(|value| KeybindValue::from_str(&value))
+                    .filter(|it| it.action != REMOVED_KEYBIND_ACTION)
                     .collect();
             }
 
@@ -847,7 +880,7 @@ impl_context_error!(pub ConfigError);
 
 #[cfg(test)]
 mod test {
-    use crate::config::{Config, KeybindValue};
+    use crate::config::{ChewingTsfConfig, Config, KeybindValue};
 
     #[test]
     fn parse_keybind_action() {
@@ -873,19 +906,60 @@ mod test {
     }
 
     #[test]
-    fn instant_setting_round_trip() {
-        let mut cfg = Config::default();
-        cfg.chewing_tsf.instant_candidates = true;
-        let text = toml::to_string_pretty(&cfg).unwrap();
-        let cfg: Config = toml::from_str(&text).unwrap();
-        assert!(cfg.chewing_tsf.instant_candidates);
+    fn instant_candidates_is_always_on() {
+        assert!(ChewingTsfConfig::default().instant_candidates);
+        // 舊的設定檔可能沒有這個欄位，也可能選了其他模式
+        for text in [
+            "conv_engine = 2\n",
+            "conv_engine = 2\ninstant_candidates = false\n",
+            "conv_engine = 2\ninstant_candidates = true\n",
+        ] {
+            let cfg: ChewingTsfConfig = toml::from_str(text).unwrap();
+            assert!(cfg.instant_candidates, "{text}");
+        }
     }
 
     #[test]
-    fn missing_instant_setting_defaults_to_false() {
-        let cfg: Config = toml::from_str("[chewing_tsf]\nconv_engine = 2\n").unwrap();
-        assert!(!cfg.chewing_tsf.instant_candidates);
-        assert_eq!(2, cfg.chewing_tsf.conv_engine);
+    fn instant_candidates_is_saved_as_on() {
+        // 設定程式與舊版輸入法會讀取這個欄位，必須寫入檔案
+        let text = toml::to_string_pretty(&ChewingTsfConfig::default()).unwrap();
+        assert!(text.contains("instant_candidates = true"));
+    }
+
+    #[test]
+    fn removed_keyboard_layouts_become_standard() {
+        let supported = [0, 2, 3, 4, 6, 12, 13, 14, 15, 16];
+        for layout in -1..=20 {
+            let text = format!("keyboard_layout = {layout}\n");
+            let cfg: ChewingTsfConfig = toml::from_str(&text).unwrap();
+            let want = if supported.contains(&layout) {
+                layout
+            } else {
+                0
+            };
+            assert_eq!(want, cfg.keyboard_layout, "鍵盤 {layout}");
+        }
+        // 轉成 u8 會變成許氏鍵盤的值
+        let cfg: ChewingTsfConfig = toml::from_str("keyboard_layout = 257").unwrap();
+        assert_eq!(0, cfg.keyboard_layout);
+    }
+
+    #[test]
+    fn removed_keybind_action_is_dropped() {
+        let text = r#"
+            [[keybind]]
+            key = "Ctrl+F11"
+            action = "toggle_hsu_keyboard"
+            param = ""
+
+            [[keybind]]
+            key = "Ctrl+F10"
+            action = "text"
+            param = "酷"
+        "#;
+        let cfg: ChewingTsfConfig = toml::from_str(text).unwrap();
+        let actions: Vec<_> = cfg.keybind.iter().map(|it| it.action.as_str()).collect();
+        assert_eq!(vec!["text"], actions);
     }
 
     #[test]
