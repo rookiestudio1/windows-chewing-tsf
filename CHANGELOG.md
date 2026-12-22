@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
   and the accent color of Windows.
 - tip: all programs share the Chinese or English mode. Turn off "所有程式共用中英文狀態"
   in the preferences program to keep a separate mode for each program.
+- prefs: set the candidate count as columns by rows, from 3 × 3 to 8 × 5.
+  The selection key menu is removed.
 
 ### ⚠️ Removed
 
