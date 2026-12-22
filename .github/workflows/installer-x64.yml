@@ -258,3 +258,33 @@ jobs:
           name: installer-x64
           path: windows-chewing-tsf/dist/*
           if-no-files-found: error
+
+  # 版本檔更新後的第一次推送會發佈到 Releases，同一個版本不會重複發佈
+  release:
+    name: Release
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-x64
+          path: dist
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          msi=$(basename dist/*.msi)
+          version=${msi#windows-chewing-tsf-}
+          version=${version%-x64.msi}
+          if gh api "repos/$GH_REPO/releases/tags/v$version" --silent 2>/dev/null; then
+            echo "::notice::v$version 已經發佈過，略過。更新版本檔後才會發佈新版"
+            exit 0
+          fi
+          gh release create "v$version" dist/* --target "$GITHUB_SHA" \
+            --title "新酷音輸入法 $version" \
+            --notes "x64 安裝檔，沒有數位簽章。請下載 \`$msi\`。"
