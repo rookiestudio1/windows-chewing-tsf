@@ -39,6 +39,8 @@ env:
 
 jobs:
   build:
+    # 需要上游的 Nix 快取金鑰，fork 改用 installer-x64.yml
+    if: github.repository == 'chewing/windows-chewing-tsf'
     runs-on: ubuntu-latest
     container: fedora:44
     name: Build

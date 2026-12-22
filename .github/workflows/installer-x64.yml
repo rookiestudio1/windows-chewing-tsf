@@ -1,0 +1,260 @@
+# 自動編譯並打包 x64 安裝檔，不含數位簽章。
+#
+# 各元件平行編譯，再由 build-installer-x64.ps1 -SkipBuild 打包，
+# 所以編譯指令要與該腳本一致。
+name: Installer (x64)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  # libchewing 或設定程式更新後，可以手動重新打包
+  workflow_dispatch:
+    inputs:
+      libchewing-ref:
+        description: "libchewing 的分支、標籤或 commit"
+        default: rookie-main
+      preferences-ref:
+        description: "windows-chewing-preferences 的分支、標籤或 commit"
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LIBCHEWING_REF: ${{ inputs.libchewing-ref || 'rookie-main' }}
+  PREFERENCES_REF: ${{ inputs.preferences-ref || 'main' }}
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  # 先固定各專案的 commit，避免編譯途中有人推送而混用不同版本
+  sources:
+    name: Resolve sources
+    runs-on: ubuntu-latest
+    outputs:
+      libchewing: ${{ steps.refs.outputs.libchewing }}
+      preferences: ${{ steps.refs.outputs.preferences }}
+      editor: ${{ steps.refs.outputs.editor }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: refs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          libchewing=$(gh api "repos/$OWNER/libchewing/commits/$LIBCHEWING_REF" --jq .sha)
+          preferences=$(gh api "repos/$OWNER/windows-chewing-preferences/commits/$PREFERENCES_REF" --jq .sha)
+          editor=$(jq -er '.pins["windows-chewing-editor"].revision' npins/sources.json)
+          {
+            echo "libchewing=$libchewing"
+            echo "preferences=$preferences"
+            echo "editor=$editor"
+          } | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  # out 目錄內的路徑與打包時的工作目錄相同，下載後不必再搬移
+  tip:
+    name: Build input method
+    needs: sources
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: windows-chewing-tsf
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/libchewing
+          ref: ${{ needs.sources.outputs.libchewing }}
+          path: libchewing
+      - run: rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows-chewing-tsf
+      - name: Build
+        working-directory: windows-chewing-tsf
+        env:
+          RUSTFLAGS: -Ctarget-feature=+crt-static
+        run: cargo build --release -p chewing_tip -p tsfreg --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc
+      - name: Collect
+        run: |
+          foreach ($file in 'x86_64-pc-windows-msvc/release/chewing_tip.dll',
+                            'x86_64-pc-windows-msvc/release/tsfreg.exe',
+                            'i686-pc-windows-msvc/release/chewing_tip.dll') {
+            $dest = "out/windows-chewing-tsf/target/$file"
+            New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+            Copy-Item "windows-chewing-tsf/target/$file" $dest
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-tip
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  cli:
+    name: Build chewing-cli
+    needs: sources
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/libchewing
+          ref: ${{ needs.sources.outputs.libchewing }}
+          path: libchewing
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: libchewing
+      - name: Build
+        working-directory: libchewing
+        env:
+          RUSTFLAGS: -Ctarget-feature=+crt-static
+        run: cargo build --release -p chewing-cli --target x86_64-pc-windows-msvc
+      - name: Collect
+        run: |
+          $dest = 'out/libchewing/target/x86_64-pc-windows-msvc/release'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item libchewing/target/x86_64-pc-windows-msvc/release/chewing-cli.exe $dest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-cli
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  preferences:
+    name: Build preferences
+    needs: sources
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: windows-chewing-tsf
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/libchewing
+          ref: ${{ needs.sources.outputs.libchewing }}
+          path: libchewing
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/windows-chewing-preferences
+          ref: ${{ needs.sources.outputs.preferences }}
+          path: windows-chewing-preferences
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: windows-chewing-preferences/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows-chewing-preferences/src-tauri
+      - name: Install dependencies
+        working-directory: windows-chewing-preferences
+        run: npm ci
+      - name: Test
+        working-directory: windows-chewing-preferences
+        run: npm test
+      - name: Build
+        working-directory: windows-chewing-preferences
+        run: npm run tauri build -- --no-bundle
+      - name: Collect
+        run: |
+          $dest = 'out/windows-chewing-preferences/src-tauri/target/release'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item windows-chewing-preferences/src-tauri/target/release/ChewingPreferences.exe $dest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-preferences
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  # 沒有修改過的上游編輯器，使用 npins 記載的版本
+  editor:
+    name: Build editor
+    needs: sources
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        env:
+          REVISION: ${{ needs.sources.outputs.editor }}
+        run: |
+          git init --quiet editor
+          git -C editor fetch --quiet --depth 1 https://codeberg.org/chewing/windows-chewing-editor.git $env:REVISION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C editor checkout --quiet FETCH_HEAD
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: editor/src-tauri
+      - name: Install dependencies
+        working-directory: editor
+        run: npm ci
+      - name: Build
+        working-directory: editor
+        run: npm run tauri build -- --no-bundle
+      - name: Collect
+        run: |
+          $dest = 'out/windows-chewing-tsf/build/installer'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item editor/src-tauri/target/release/chewing-editor.exe $dest
+          # 安裝檔需要的 WebView2Loader.dll 由 webview2-com-sys 套件提供
+          $metadata = cargo metadata --format-version 1 --locked --manifest-path editor/src-tauri/Cargo.toml | ConvertFrom-Json
+          $package = @($metadata.packages | Where-Object name -eq 'webview2-com-sys')
+          if ($package.Count -ne 1) { throw "預期一個 webview2-com-sys，實際 $($package.Count) 個" }
+          Copy-Item (Join-Path (Split-Path $package[0].manifest_path) 'x64/WebView2Loader.dll') $dest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-editor
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    name: Package
+    needs: [sources, tip, cli, preferences, editor]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: windows-chewing-tsf
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/libchewing
+          ref: ${{ needs.sources.outputs.libchewing }}
+          path: libchewing
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/windows-chewing-preferences
+          ref: ${{ needs.sources.outputs.preferences }}
+          path: windows-chewing-preferences
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-*
+          merge-multiple: true
+      - name: Install WiX
+        run: dotnet tool install --global wix --version 7.0.1
+      - name: Package
+        run: ./windows-chewing-tsf/build-installer-x64.ps1 -SkipBuild
+      - name: Compute checksum
+        working-directory: windows-chewing-tsf/dist
+        run: |
+          $msi = Get-Item *.msi
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($msi.Name)" | Tee-Object "$($msi.Name).sha256" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-x64
+          path: windows-chewing-tsf/dist/*
+          if-no-files-found: error
