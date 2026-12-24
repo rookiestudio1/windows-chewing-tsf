@@ -2,7 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 26.12.792 - 2026-12-22
+
+### 🐛 Bug Fixes
+
+- tip: more robust handling of failed user dir migration
+- tip: only use end of sentence scoring when the input buffer contains
+  a single word
+- tip: fix a potential crash at text insertion
+
+
+## 26.12.787 - 2026-12-20
 
 ### 🚀 Features
 
@@ -18,6 +28,8 @@ All notable changes to this project will be documented in this file.
   in the preferences program to keep a separate mode for each program.
 - prefs: set the candidate count as columns by rows, from 3 × 3 to 8 × 5.
   The selection key menu is removed.
+- prefs: add an advanced option to enable/disable auto commit alphanumeric
+  symbols when preedit buffer is empty
 
 ### ⚠️ Removed
 
@@ -38,6 +50,8 @@ All notable changes to this project will be documented in this file.
 
 - tip: migrate data dir to %USERPROFILE%/Chewing to avoid virtualized
   %APPDATA% in MSIX applications.
+- tip: make user pref and correction scale with words length
+- tip: better correction handling when preedit buffer has only one word
 
 
 ## 26.12.764 - 2026-12-04

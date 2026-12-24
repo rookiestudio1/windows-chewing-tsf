@@ -15,10 +15,10 @@ stdenv.mkDerivation (finalAttrs: {
   src = fetchFromCodeberg {
     owner = "chewing";
     repo = "libchewing";
-    rev = "cb582fe284659f02db6f483af8759953194d485a";
+    rev = "078d4645fad22b567b98d789675a26d9a9537160";
     fetchSubmodules = true;
     fetchLFS = true;
-    hash = "sha256-iG8irDQeFu8G4baUf9horjgsjsCpWZBWJapPUzm0ojc=";
+    hash = "sha256-XeI/TNiLsDWoJpnhgGxixDuEsVLsXXr48/OcCrDEazo=";
   };
 
   cargoDeps = rustPlatform.fetchCargoVendor {
