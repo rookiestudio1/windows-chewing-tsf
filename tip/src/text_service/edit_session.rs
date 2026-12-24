@@ -195,8 +195,11 @@ impl ITfEditSession_Impl for SetCompositionString_Impl {
                 }
                 self.composition.replace(Some(composition?));
             }
-            if let Some(composition) = self.composition.borrow().as_ref()
-                && let Some(pending) = self.pending.borrow().as_ref()
+            // 應用程式可能在寫入途中結束組字，那時會清除這兩個內容，所以呼叫期間不能握著借用
+            let composition = self.composition.borrow().clone();
+            let pending = self.pending.borrow().clone();
+            if let Some(composition) = composition
+                && let Some(pending) = pending
             {
                 let range = composition.GetRange()?;
                 debug!(range:?, commit=pending.commit, preedit=pending.preedit; "set composition string");
@@ -240,7 +243,6 @@ impl ITfEditSession_Impl for SetCompositionString_Impl {
                 }
             }
         }
-        // 移動視窗可能觸發其他訊息，先放開組字區與內容的借用
         if let Some((range, offset, list)) = anchor
             && let Err(error) = move_below(&self.context, ec, &range, offset, &list)
         {

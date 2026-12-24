@@ -162,6 +162,7 @@ impl PartialEq<LanguageMode> for TsfLangMode {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct CompositionString {
     pub(super) commit: String,
     pub(super) preedit: String,
@@ -435,13 +436,20 @@ impl ChewingTextService {
         self.has_focus = true;
     }
 
-    pub(super) fn on_thread_focus(&mut self) -> Result<()> {
+    pub(super) fn thread_mgr(&self) -> ITfThreadMgr {
+        self.thread_mgr.clone()
+    }
+
+    /// `shared` 是共用的中英文狀態。讀取時可能重入，要由呼叫端在借用之前讀好。
+    pub(super) fn on_thread_focus(&mut self, shared: Option<bool>) -> Result<()> {
         if let Err(error) = self.cfg.reload_if_needed() {
             error!("on_thread_focus: {}", error.report());
         }
         self.apply_runtime_config()?;
         // 使用者可能在其他程式切換過
-        if let Some(chinese) = self.shared_lang_mode() {
+        if self.shares_lang_mode()
+            && let Some(chinese) = shared
+        {
             self.lang_mode.update(|mode| mode.with_chinese(chinese));
         }
         self.sync_lang_mode(true)?;
