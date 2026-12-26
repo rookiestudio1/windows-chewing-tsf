@@ -227,11 +227,13 @@ if (-not (Test-Path $wixExe)) {
 Write-Host "wix：$wixExe"
 
 $externals = @('chewing-editor.exe', 'WebView2Loader.dll')
+# 官方 Node.js 提供 npm.cmd，部分版本管理工具只提供 npm.exe
+$npm = Get-Command npm.cmd, npm.exe -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $BuildPreferences) {
   $externals += 'ChewingPreferences.exe'
   Write-Warning "找不到設定程式原始碼：$PreferencesDir，改用 $ComponentsDir 內的版本"
   Write-Warning '這個版本的設定程式可能仍有「模式」選單，但輸入法固定使用即時候選'
-} elseif (-not $SkipBuild -and -not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+} elseif (-not $SkipBuild -and -not $npm) {
   throw '找不到 npm，無法編譯設定程式'
 }
 $missing = $externals | Where-Object { -not (Test-Path (Join-Path $ComponentsDir $_)) }
@@ -281,8 +283,8 @@ if ($BuildPreferences) {
     $env:RUSTFLAGS = $OriginalRustFlags
     Push-Location $PreferencesDir
     try {
-      Invoke-Native 'npm.cmd' @('ci')
-      Invoke-Native 'npm.cmd' @('run', 'tauri', 'build', '--', '--no-bundle')
+      Invoke-Native $npm.Source @('ci')
+      Invoke-Native $npm.Source @('run', 'tauri', 'build', '--', '--no-bundle')
     } finally {
       Pop-Location
     }
