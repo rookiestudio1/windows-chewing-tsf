@@ -26,6 +26,7 @@ use crate::{
 
 use self::chewing::ChewingTextService;
 use self::display_attribute::{EnumTfDisplayAttributeInfo, get_display_attribute_info};
+use self::edit_session::caret_moved;
 use self::key_event::SystemKeyboardEvent;
 use self::shared_mode::SHARED_LANG_MODE;
 
@@ -36,6 +37,7 @@ mod icons;
 mod key_event;
 mod lang_bar;
 mod menu;
+mod predictor;
 mod preedit;
 mod resources;
 mod shared_mode;
@@ -71,6 +73,8 @@ enum Deferred {
     SetThreadFocus,
     KillThreadFocus,
     OpencloseChanged,
+    /// 送出文字之後，使用者把游標移到別處。
+    CaretMoved,
 }
 
 /// 離開回呼時處理期間累積的通知。必須在借用狀態之前建立，才會在歸還之後執行。
@@ -89,6 +93,7 @@ impl Drop for TailGuard<'_> {
     ITfDisplayAttributeProvider,
     ITfFunctionProvider,
     ITfKeyEventSink,
+    ITfTextEditSink,
     ITfTextInputProcessorEx,
     ITfThreadMgrEventSink,
     ITfThreadFocusSink
@@ -164,6 +169,11 @@ impl TextService_Impl {
             Deferred::KillThreadFocus => {
                 if let Some(ts) = self.inner.borrow_mut().as_mut() {
                     ts.on_kill_thread_focus();
+                }
+            }
+            Deferred::CaretMoved => {
+                if let Some(ts) = self.inner.borrow_mut().as_mut() {
+                    ts.forget_predictions();
                 }
             }
             Deferred::OpencloseChanged => {
@@ -285,12 +295,16 @@ impl TextService_Impl {
     }
 
     fn set_focus(&self, focus: Option<ITfDocumentMgr>, prev_focus: Option<ITfDocumentMgr>) {
+        let changed = focus != prev_focus;
         // 先取得文件內容再借用，呼叫應用程式時可能重入
         let prev_context = prev_focus.and_then(|doc_mgr| unsafe { doc_mgr.GetTop().ok() });
         let mut borrowed_ts = self.inner.borrow_mut();
         let Some(ts) = borrowed_ts.as_mut() else {
             return;
         };
+        if changed {
+            ts.forget_predictions();
+        }
         if focus.is_none() {
             ts.on_kill_focus(prev_context);
         } else {
@@ -596,6 +610,33 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 }
 
+impl ITfTextEditSink_Impl for TextService_Impl {
+    fn OnEndEdit(
+        &self,
+        pic: Ref<ITfContext>,
+        ecreadonly: u32,
+        peditrecord: Ref<ITfEditRecord>,
+    ) -> Result<()> {
+        let _fp = FpGuard::enter();
+        // 忙碌時的變動是自己造成的
+        let caret = self
+            .inner
+            .try_borrow()
+            .ok()
+            .and_then(|ts| ts.as_ref()?.watched_caret());
+        let Some(caret) = caret else {
+            return Ok(());
+        };
+        // 程式收到文字後常會再回報一次選取範圍，要比對位置才知道是不是真的移動了
+        let moved = unsafe { peditrecord.ok()?.GetSelectionStatus()? }.as_bool()
+            && caret_moved(pic.ok()?, ecreadonly, &caret)?;
+        if moved {
+            self.handle_or_defer(Deferred::CaretMoved);
+        }
+        Ok(())
+    }
+}
+
 impl ITfCompositionSink_Impl for TextService_Impl {
     fn OnCompositionTerminated(
         &self,
@@ -719,6 +760,14 @@ mod tests {
         });
         assert_eq!(1, service.deferred.borrow().len());
         service.tail_handler();
+        assert!(service.deferred.borrow().is_empty());
+    }
+
+    #[test]
+    fn edits_while_busy_are_our_own() {
+        let service = call_while_busy(|sink: &ITfTextEditSink| unsafe {
+            sink.OnEndEdit(None, 0, None).unwrap();
+        });
         assert!(service.deferred.borrow().is_empty());
     }
 

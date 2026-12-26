@@ -18,7 +18,10 @@ use chewing::input::keymap::{
     INVERTED_COLEMAK_DH_ANSI_MAP, INVERTED_COLEMAK_DH_ORTH_MAP, INVERTED_COLEMAK_MAP,
     INVERTED_DVORAK_MAP, INVERTED_QGMLWY_MAP, INVERTED_WORKMAN_MAP,
 };
-use chewing::input::keysym::{Keysym, SYM_CAPSLOCK, SYM_LEFTSHIFT, SYM_RIGHTSHIFT, SYM_SPACE};
+use chewing::input::keysym::{
+    Keysym, SYM_CAPSLOCK, SYM_LEFTALT, SYM_LEFTCTRL, SYM_LEFTSHIFT, SYM_RIGHTALT, SYM_RIGHTCTRL,
+    SYM_RIGHTSHIFT, SYM_SPACE,
+};
 use chewing::input::{KeyState, KeyboardEvent, keycode, keysym};
 use chewing::zhuyin::Syllable;
 use chewing_tip_core::config::{ChewingTsfConfig, Config, in_msix};
@@ -38,7 +41,8 @@ use windows::Win32::UI::TextServices::{
     TF_LBI_STYLE_BTN_MENU, TF_LS_DOT, TF_LS_SOLID, TF_SD_READONLY,
 };
 use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfLangBarItemButton, ITfLangBarItemMgr, ITfThreadMgr,
+    ITfComposition, ITfLangBarItemButton, ITfLangBarItemMgr, ITfRange, ITfSource, ITfTextEditSink,
+    ITfThreadMgr,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CheckMenuItem, EnableMenuItem, GetCursorPos, HICON, HMENU, MB_ICONWARNING, MF_CHECKED,
@@ -53,10 +57,13 @@ use super::GUID_INPUT_DISPLAY_ATTRIBUTE_1;
 use super::GUID_INPUT_DISPLAY_ATTRIBUTE_2;
 use super::display_attribute::register_display_attribute;
 use super::edit_session::InsertText;
-use super::edit_session::{EndComposition, SelectionRect, SetCompositionString};
+use super::edit_session::{
+    Caret, EndComposition, FollowCaret, SelectionRect, SetCompositionString,
+};
 use super::key_event::SystemKeyboardEvent;
 use super::lang_bar::LangBarButton;
 use super::menu::Menu;
+use super::predictor::{MAX_PREDICTIONS, PredictKey, Predictor};
 use super::preedit::{
     apply_layout_options, engine_kind, interrupted_text, keeps_shift_letter, render_preedit,
 };
@@ -219,6 +226,22 @@ pub(super) struct ChewingTextService {
     candidate_list: Option<ComObject<CandidateList>>,
     composition: Rc<RefCell<Option<ITfComposition>>>,
     pending_edit: Weak<RefCell<Option<CompositionString>>>,
+
+    predictor: Predictor,
+    /// 預測的視窗。不放在 `candidate_list`，否則會被當成還在組字而攔下所有按鍵。
+    prediction_list: Option<ComObject<CandidateList>>,
+    caret: Caret,
+    text_edit_sink: ITfTextEditSink,
+    /// 正在注意哪個文件的游標，以及解除註冊用的 cookie。
+    caret_watch: Option<(ITfContext, u32)>,
+}
+
+/// 單獨按下時不影響文字的按鍵。
+fn is_modifier(ksym: Keysym) -> bool {
+    matches!(
+        ksym,
+        SYM_LEFTSHIFT | SYM_RIGHTSHIFT | SYM_LEFTCTRL | SYM_RIGHTCTRL | SYM_LEFTALT | SYM_RIGHTALT
+    )
 }
 
 impl ChewingTextService {
@@ -366,6 +389,11 @@ impl ChewingTextService {
             pending_edit: Weak::new(),
             pending_lang_mode_change: Cell::new(false),
             pending_share: Cell::new(false),
+            predictor: Predictor::default(),
+            prediction_list: None,
+            caret: Caret::default(),
+            text_edit_sink: ts.cast()?,
+            caret_watch: None,
         };
 
         // 必須先初始化中英文模式，init_openclose 才能依預設模式設定初始值
@@ -381,6 +409,8 @@ impl ChewingTextService {
     }
 
     pub(super) fn deactivate(mut self) -> ITfThreadMgr {
+        self.forget_predictions();
+        self.unwatch_caret();
         if let Ok(lang_bar_item_mgr) = self.thread_mgr.cast::<ITfLangBarItemMgr>() {
             for button in self.lang_bar_buttons.drain(0..) {
                 if let Err(error) = unsafe { lang_bar_item_mgr.RemoveItem(&button) } {
@@ -397,6 +427,8 @@ impl ChewingTextService {
     pub(super) fn on_kill_focus(&mut self, context: Option<ITfContext>) {
         debug!("on_kill_focus");
         self.has_focus = false;
+        self.forget_predictions();
+        self.unwatch_caret();
         if self.is_composing()
             && let Some(context) = context
         {
@@ -420,6 +452,8 @@ impl ChewingTextService {
     /// 回來時編輯器會重建，而且候選視窗一直開著，所以即時候選要在這時結束組字。
     /// 不一定會另外收到 `on_kill_focus`，兩者都收到時第二次沒有內容可處理。
     pub(super) fn on_kill_thread_focus(&mut self) {
+        self.forget_predictions();
+        self.unwatch_caret();
         if self.chewing_editor.instant_view().is_none() {
             return;
         }
@@ -492,6 +526,31 @@ impl ChewingTextService {
         context: &ITfContext,
         ev: SystemKeyboardEvent,
     ) -> Result<bool> {
+        let evt = ev.to_keyboard_event(self.keymap);
+        if self.is_predict_key(&evt) && self.is_context_mutable(context)? {
+            return Ok(true);
+        }
+        let handled = self.test_keydown(context, ev)?;
+        if handled {
+            // 接下來的游標變動是自己造成的
+            self.caret = Caret::default();
+            self.close_predictions();
+        } else {
+            self.key_passed(evt.ksym);
+        }
+        Ok(handled)
+    }
+
+    /// 按鍵交給程式處理，不知道文字會怎麼改變，不再接續先前送出的文字。
+    fn key_passed(&mut self, ksym: Keysym) {
+        if is_modifier(ksym) {
+            self.close_predictions();
+        } else {
+            self.forget_predictions();
+        }
+    }
+
+    fn test_keydown(&mut self, context: &ITfContext, ev: SystemKeyboardEvent) -> Result<bool> {
         // NB: self.lang_mode might have changed earlier
         self.chewing_editor
             .set_editor_options(|opt| opt.language_mode = self.lang_mode.get().into());
@@ -636,6 +695,19 @@ impl ChewingTextService {
         if !self.on_test_keydown(context, ev)? {
             return Ok(false);
         }
+        let evt = ev.to_keyboard_event(self.keymap);
+        if self.is_predict_key(&evt) {
+            self.press_predict_key(context, &evt)?;
+            return Ok(true);
+        }
+        let handled = self.keydown(context, ev)?;
+        if !handled {
+            self.key_passed(evt.ksym);
+        }
+        Ok(handled)
+    }
+
+    fn keydown(&mut self, context: &ITfContext, ev: SystemKeyboardEvent) -> Result<bool> {
         let mut evt = ev.to_keyboard_event(self.keymap);
         debug!(evt:?; "on_keydown");
 
@@ -811,6 +883,7 @@ impl ChewingTextService {
         }
 
         let last_behavior = self.chewing_editor.last_key_behavior();
+        let has_text_action = text_action.is_some();
 
         // Handle UI display before early return
         if let Err(error) = self.update_candidates(context) {
@@ -844,6 +917,7 @@ impl ChewingTextService {
             if let Some(param) = text_action {
                 self.insert_text(context, &param)?;
             }
+            self.text_sent(context, &text, has_text_action);
             debug!("commit string ok");
             return Ok(true);
         }
@@ -859,9 +933,177 @@ impl ChewingTextService {
             String::new()
         };
 
-        self.update_preedit(context, commit)?;
+        self.update_preedit(context, commit.clone())?;
+        if !commit.is_empty() {
+            self.text_sent(context, &commit, has_text_action);
+        }
 
         Ok(true)
+    }
+
+    /// 送出文字之後更新預測。`text` 是轉換成簡體之前的文字，寫入的要求必須已經提出。
+    fn text_sent(&mut self, context: &ITfContext, text: &str, has_text_action: bool) {
+        if has_text_action {
+            self.forget_predictions();
+            return;
+        }
+        self.predictor.remember(text);
+        self.refresh_predictions(context);
+    }
+
+    /// 看得到預測，而且這個鍵用來操作預測。
+    fn is_predict_key(&self, evt: &KeyboardEvent) -> bool {
+        let visible = self.prediction_list.as_ref();
+        visible.is_some_and(|list| list.is_visible()) && self.predictor.handles(evt)
+    }
+
+    fn press_predict_key(&mut self, context: &ITfContext, evt: &KeyboardEvent) -> Result<()> {
+        let per_row = self.chewing_editor.editor_options().candidates_per_row;
+        match self.predictor.press(evt, per_row) {
+            PredictKey::Redraw => {
+                self.draw_predictions();
+                if let Some(list) = &self.prediction_list {
+                    list.show();
+                    list.resize();
+                }
+            }
+            PredictKey::Accept(text) => {
+                self.caret = Caret::default();
+                if self.output_simp_chinese {
+                    self.insert_text(context, &zhconv(&text, Variant::ZhHans))?;
+                } else {
+                    self.insert_text(context, &text)?;
+                }
+                self.text_sent(context, &text, false);
+            }
+            PredictKey::Close | PredictKey::Pass => self.close_predictions(),
+        }
+        Ok(())
+    }
+
+    /// 依送出的文字列出預測。失敗時只是沒有預測，不影響已經送出的文字。
+    fn refresh_predictions(&mut self, context: &ITfContext) {
+        let editor = &self.chewing_editor;
+        let idle = editor.instant_view().is_some()
+            && !editor.is_selecting()
+            && editor.is_empty()
+            && !editor.entering_syllable();
+        let items = if self.cfg.chewing_tsf.predict_next
+            && idle
+            && self.lang_mode.get() == LanguageMode::Chinese
+        {
+            editor.predict_next(self.predictor.context(), MAX_PREDICTIONS)
+        } else {
+            vec![]
+        };
+        if items.is_empty() {
+            self.close_predictions();
+        } else {
+            self.predictor.show(items);
+            if self.prediction_list.is_none() {
+                let window = unsafe { context.GetActiveView().and_then(|view| view.GetWnd()) };
+                // UILess console may not have valid HWND
+                let hwnd = window.unwrap_or_default();
+                match CandidateList::new(hwnd, self.thread_mgr.clone()) {
+                    Ok(list) => {
+                        // 知道位置之後才顯示
+                        list.hide();
+                        self.prediction_list = Some(list);
+                    }
+                    Err(error) => {
+                        error!("unable to show predictions: {error:#}");
+                        self.predictor.close();
+                    }
+                }
+            }
+            self.draw_predictions();
+        }
+        if self.predictor.context().is_empty() {
+            return;
+        }
+        self.watch_caret(context);
+        self.caret = Caret::default();
+        let fallback = match &self.prediction_list {
+            Some(_) => self.get_selection_rect(context).unwrap_or_default(),
+            None => RECT::default(),
+        };
+        let session = FollowCaret::new(
+            context.clone(),
+            self.caret.clone(),
+            self.prediction_list.clone(),
+            fallback,
+        )
+        .into_object();
+        request_edit_session(
+            context,
+            self.tid,
+            session.as_interface(),
+            TF_ES_ASYNC | TF_ES_READ,
+        );
+    }
+
+    fn draw_predictions(&self) {
+        let Some(list) = &self.prediction_list else {
+            return;
+        };
+        let items = self.predictor.items().iter();
+        let items = if self.output_simp_chinese {
+            items.map(|text| zhconv(text, Variant::ZhHans)).collect()
+        } else {
+            items.cloned().collect()
+        };
+        let selected = self.predictor.selected();
+        list.set_model(Model {
+            items,
+            use_cursor: selected.is_some(),
+            current_sel: selected.unwrap_or_default(),
+            ..styled_model(&self.cfg.chewing_tsf)
+        });
+    }
+
+    /// 關閉預測，之後送出的文字仍然接續先前的文字。
+    fn close_predictions(&mut self) {
+        self.predictor.close();
+        if let Some(list) = self.prediction_list.take() {
+            list.hide();
+            list.end_ui_element();
+        }
+    }
+
+    /// 關閉預測，而且不再接續先前送出的文字。
+    pub(super) fn forget_predictions(&mut self) {
+        self.predictor.forget();
+        self.caret = Caret::default();
+        self.close_predictions();
+    }
+
+    /// 送出文字之後應該在的游標位置。
+    pub(super) fn watched_caret(&self) -> Option<ITfRange> {
+        self.caret.try_borrow().ok()?.clone()
+    }
+
+    fn watch_caret(&mut self, context: &ITfContext) {
+        if matches!(&self.caret_watch, Some((watched, _)) if watched == context) {
+            return;
+        }
+        self.unwatch_caret();
+        let cookie = context.cast::<ITfSource>().and_then(|source| unsafe {
+            source.AdviseSink(&ITfTextEditSink::IID, &self.text_edit_sink)
+        });
+        match cookie {
+            Ok(cookie) => self.caret_watch = Some((context.clone(), cookie)),
+            Err(error) => debug!("unable to watch the caret: {error}"),
+        }
+    }
+
+    fn unwatch_caret(&mut self) {
+        if let Some((context, cookie)) = self.caret_watch.take()
+            && let Err(error) = context
+                .cast::<ITfSource>()
+                .and_then(|source| unsafe { source.UnadviseSink(cookie) })
+        {
+            debug!("unable to stop watching the caret: {error}");
+        }
     }
 
     pub(super) fn on_test_keyup(
@@ -1026,6 +1268,7 @@ impl ChewingTextService {
     // SAFETY: this method must not cause TSF callback reentrant
     pub(super) fn on_composition_terminated_tail(&mut self) -> Result<()> {
         debug!(has_focus=self.has_focus; "on_composition_terminated_tail");
+        self.forget_predictions();
         if self.candidate_list.is_some() {
             self.hide_candidates();
         }
@@ -1117,6 +1360,7 @@ impl ChewingTextService {
     }
 
     pub(super) fn on_command(&mut self, id: u32, cmd_type: CommandType) {
+        self.forget_predictions();
         if matches!(cmd_type, CommandType::RightClick) {
             if id == ID_MODE_ICON {
                 let mut pos = POINT::default();
@@ -1521,6 +1765,7 @@ impl ChewingTextService {
     }
 
     fn toggle_lang_mode(&mut self) -> Result<()> {
+        self.forget_predictions();
         let prev = self.lang_mode.get();
         self.lang_mode.update(|v| match v {
             TsfLangMode::English => TsfLangMode::Chinese,
@@ -1655,6 +1900,8 @@ impl ChewingTextService {
             self.keymap = sim.into();
         }
         self.chewing_editor = Self::build_editor_from_cfg(cfg)?;
+        self.forget_predictions();
+        let cfg = &self.cfg.chewing_tsf;
         let _ = self.update_lang_buttons();
         let keybindings = cfg
             .keybind

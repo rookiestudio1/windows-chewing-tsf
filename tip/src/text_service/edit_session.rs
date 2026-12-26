@@ -8,7 +8,7 @@ use std::ptr;
 use std::rc::Rc;
 
 use log::{debug, error};
-use windows::Win32::Foundation::{FALSE, RECT};
+use windows::Win32::Foundation::{E_FAIL, FALSE, RECT};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
     GUID_PROP_ATTRIBUTE, INSERT_TEXT_AT_SELECTION_FLAGS, ITfComposition, ITfCompositionSink,
@@ -17,7 +17,7 @@ use windows::Win32::UI::TextServices::{
     TF_DEFAULT_SELECTION, TF_IAS_QUERYONLY, TF_SELECTION, TfActiveSelEnd,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, USER_DEFAULT_SCREEN_DPI};
-use windows_core::{BOOL, HSTRING, Interface, Param, Result, implement};
+use windows_core::{BOOL, ComObject, HSTRING, Interface, Param, Result, implement};
 
 use super::chewing::CompositionString;
 use super::preedit::utf16_len;
@@ -187,7 +187,11 @@ impl ITfEditSession_Impl for SetCompositionString_Impl {
                 let insert_at_selection: ITfInsertAtSelection = self.context.cast()?;
                 // XXX some text store reads the text buffer even if the length is 0
                 // HSTRING handles this correctly by always pointing to an null terminated empty buffer.
-                let range = insert_at_selection.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &HSTRING::new())?;
+                let range = insert_at_selection.InsertTextAtSelection(
+                    ec,
+                    TF_IAS_QUERYONLY,
+                    &HSTRING::new(),
+                )?;
                 // XXX even though MS document says pSink is optional,
                 // StartComposition fails if NULL is passed.
                 let composition =
@@ -306,6 +310,72 @@ impl ITfEditSession_Impl for EndComposition_Impl {
             composition
                 .EndComposition(ec)
                 .inspect_err(|e| debug!("failed in EndComposition: {e:?}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// 目前的選取範圍。
+pub(super) fn selected_range(context: &ITfContext, ec: u32) -> Result<ITfRange> {
+    let mut selection = [TF_SELECTION::default(); 1];
+    let mut len = 0;
+    unsafe { context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut selection, &mut len)? };
+    let [TF_SELECTION { range, .. }] = selection;
+    ManuallyDrop::into_inner(range).ok_or_else(|| E_FAIL.into())
+}
+
+/// 游標是否已經不在 `caret`，或是選取了文字。
+pub(super) fn caret_moved(context: &ITfContext, ec: u32, caret: &ITfRange) -> Result<bool> {
+    let now = selected_range(context, ec)?;
+    unsafe {
+        let same = now.IsEqualStart(ec, caret, TF_ANCHOR_START)?.as_bool();
+        Ok(!same || !now.IsEmpty(ec)?.as_bool())
+    }
+}
+
+/// 送出文字之後的游標。還沒寫入完成，或使用者已經做了其他事時為 `None`。
+pub(super) type Caret = Rc<RefCell<Option<ITfRange>>>;
+
+/// 記住送出文字之後的游標，並將預測視窗移到它的下方。
+///
+/// 要在寫入文字的要求之後提出，執行時才會是新的位置。
+#[implement(ITfEditSession)]
+pub(super) struct FollowCaret {
+    context: ITfContext,
+    caret: Caret,
+    list: Option<ComObject<CandidateList>>,
+    /// 程式還沒排版完成、查不到新的位置時使用。
+    fallback: RECT,
+}
+
+impl FollowCaret {
+    pub(super) fn new(
+        context: ITfContext,
+        caret: Caret,
+        list: Option<ComObject<CandidateList>>,
+        fallback: RECT,
+    ) -> FollowCaret {
+        Self {
+            context,
+            caret,
+            list,
+            fallback,
+        }
+    }
+}
+
+impl ITfEditSession_Impl for FollowCaret_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let range = selected_range(&self.context, ec)?;
+        self.caret.replace(Some(range.clone()));
+        if let Some(list) = &self.list {
+            let rect = text_rect(&self.context, ec, &range).unwrap_or_default();
+            let known = [rect, self.fallback]
+                .into_iter()
+                .find(|rect| *rect != RECT::default());
+            if let Some(rect) = known {
+                list.reveal(rect);
+            }
         }
         Ok(())
     }

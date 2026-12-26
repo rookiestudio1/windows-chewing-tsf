@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### 🚀 Features
+
+- tip: list words that may come next after Chinese text is sent. Press Down to
+  enter the list and Enter to add a word. Turn off "預測下個字" in the preferences
+  program to disable it.
+
+
 ## 26.12.792 - 2026-12-22
 
 ### 🐛 Bug Fixes

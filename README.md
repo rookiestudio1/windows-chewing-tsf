@@ -29,6 +29,21 @@ Other layouts are no longer offered, and settings that use them fall back to sta
 Selections are not learned in this mode. Press Ctrl and a digit to add the last
 characters as a phrase.
 
+## Next word prediction
+
+After Chinese text is sent, up to five words that may come next are listed below
+the cursor. For example, "要去吃晚" is followed by "餐" and "飯".
+
+- Down: enter the list. Then use the arrow keys to move and Enter to add the
+  highlighted word. The next prediction follows. Esc closes the list, and Up on
+  the first row leaves it.
+- Any other key closes the list and works as usual. This includes Enter and
+  Space as long as the list has not been entered.
+
+Only the last three characters sent with this input method are used. The
+document is not read, and nothing is learned from the chosen words. Turn off
+"預測下個字" in the preferences program to disable it.
+
 ## English words
 
 On the standard layout (also on Dvorak, Carpalx, Colemak, or Workman) the same

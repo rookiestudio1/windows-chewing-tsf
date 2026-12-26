@@ -18,7 +18,9 @@ use taffy::{
     tree::NodeId,
 };
 use windows::Win32::{
-    Foundation::{E_FAIL, E_INVALIDARG, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM},
+    Foundation::{
+        E_FAIL, E_INVALIDARG, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM,
+    },
     Graphics::{
         Direct2D::{
             Common::D2D1_COLOR_F, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
@@ -74,6 +76,8 @@ pub(crate) struct CandidateList {
     position: Cell<(i32, i32)>,
     /// 已經結束顯示。較晚才執行的編輯工作階段不可讓視窗再次出現。
     ended: Cell<bool>,
+    /// 已經由 [`CandidateList::reveal`] 放到文字旁邊。
+    placed: Cell<bool>,
 }
 
 struct CandidateListInner {
@@ -91,6 +95,7 @@ pub(crate) struct Model {
     /// 是否顯示選字鍵的標號。
     pub(crate) show_selkeys: bool,
     pub(crate) selkeys: Vec<u16>,
+    /// 總頁數，0 代表不顯示頁碼。
     pub(crate) total_page: u32,
     pub(crate) current_page: u32,
     pub(crate) font_family: HSTRING,
@@ -160,8 +165,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         if !pos.flags.contains(SWP_NOMOVE) {
                             // 面板下緣對齊文字上緣，扣掉陰影的寬度
                             let above = this.text_top.get().map(|top| top - pos.cy + (pos.y - y));
-                            (pos.x, pos.y) =
-                                clamp_point_to_monitor(x, y, pos.cx, pos.cy, above);
+                            (pos.x, pos.y) = clamp_point_to_monitor(x, y, pos.cx, pos.cy, above);
                         }
                     }
                 }
@@ -408,21 +412,23 @@ impl View {
             rows.push(tree.new_with_children(grid_style(columns), &grid_children)?);
         }
 
-        let badge = render::text_node(
-            &mut tree,
-            Style::default(),
-            format!("{} / {}", model.current_page, model.total_page),
-            page_style,
-        )?;
-        let page_row = tree.new_with_children(
-            Style {
-                display: Display::Flex,
-                justify_content: JustifyContent::END,
-                ..Default::default()
-            },
-            &[badge],
-        )?;
-        rows.push(page_row);
+        if model.total_page > 0 {
+            let badge = render::text_node(
+                &mut tree,
+                Style::default(),
+                format!("{} / {}", model.current_page, model.total_page),
+                page_style,
+            )?;
+            let page_row = tree.new_with_children(
+                Style {
+                    display: Display::Flex,
+                    justify_content: JustifyContent::END,
+                    ..Default::default()
+                },
+                &[badge],
+            )?;
+            rows.push(page_row);
+        }
 
         let content = tree.new_with_children(
             Style {
@@ -614,6 +620,7 @@ impl CandidateList {
             inner,
             position: Cell::default(),
             ended: Cell::new(false),
+            placed: Cell::new(false),
         }
         .into_object();
         let mut should_show = TRUE;
@@ -731,6 +738,18 @@ impl CandidateList {
         self.position.set((text.left, text.bottom));
         self.resize();
     }
+    /// 移到 `text` 的下方並顯示。已經結束顯示時不做事。
+    pub(crate) fn reveal(&self, text: RECT) {
+        if !self.ended.get() {
+            self.placed.set(true);
+            self.follow(text);
+            self.show();
+        }
+    }
+    /// 使用者是否看得到內容。沒有視窗時由程式自己顯示，視為看得到。
+    pub(crate) fn is_visible(&self) -> bool {
+        !self.ended.get() && (self.placed.get() || self.inner.view.borrow().window().is_none())
+    }
     /// 位置不變，依目前的內容調整大小。
     pub(crate) fn resize(&self) {
         if !self.ended.get() {
@@ -846,10 +865,7 @@ mod tests {
     fn wrap_sentence_by_grapheme() {
         let text = |n: usize| "字".repeat(n);
         assert_eq!(text(24), wrap_sentence(&text(24), 24));
-        assert_eq!(
-            format!("{}\n字", text(24)),
-            wrap_sentence(&text(25), 24)
-        );
+        assert_eq!(format!("{}\n字", text(24)), wrap_sentence(&text(25), 24));
         assert_eq!("", wrap_sentence("", 24));
         assert_eq!("𠊎𠊎\n𠊎", wrap_sentence("𠊎𠊎𠊎", 2));
     }
