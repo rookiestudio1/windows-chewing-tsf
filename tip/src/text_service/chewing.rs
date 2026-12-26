@@ -232,8 +232,8 @@ pub(super) struct ChewingTextService {
     prediction_list: Option<ComObject<CandidateList>>,
     caret: Caret,
     text_edit_sink: ITfTextEditSink,
-    /// 正在注意哪個文件的游標，以及解除註冊用的 cookie。
-    caret_watch: Option<(ITfContext, u32)>,
+    /// 前文與預測屬於哪個文件，以及解除註冊用的 cookie。無法註冊時沒有 cookie。
+    caret_watch: Option<(ITfContext, Option<u32>)>,
 }
 
 /// 單獨按下時不影響文字的按鍵。
@@ -409,8 +409,7 @@ impl ChewingTextService {
     }
 
     pub(super) fn deactivate(mut self) -> ITfThreadMgr {
-        self.forget_predictions();
-        self.unwatch_caret();
+        self.leave_document();
         if let Ok(lang_bar_item_mgr) = self.thread_mgr.cast::<ITfLangBarItemMgr>() {
             for button in self.lang_bar_buttons.drain(0..) {
                 if let Err(error) = unsafe { lang_bar_item_mgr.RemoveItem(&button) } {
@@ -427,8 +426,7 @@ impl ChewingTextService {
     pub(super) fn on_kill_focus(&mut self, context: Option<ITfContext>) {
         debug!("on_kill_focus");
         self.has_focus = false;
-        self.forget_predictions();
-        self.unwatch_caret();
+        self.leave_document();
         if self.is_composing()
             && let Some(context) = context
         {
@@ -452,8 +450,7 @@ impl ChewingTextService {
     /// 回來時編輯器會重建，而且候選視窗一直開著，所以即時候選要在這時結束組字。
     /// 不一定會另外收到 `on_kill_focus`，兩者都收到時第二次沒有內容可處理。
     pub(super) fn on_kill_thread_focus(&mut self) {
-        self.forget_predictions();
-        self.unwatch_caret();
+        self.leave_document();
         if self.chewing_editor.instant_view().is_none() {
             return;
         }
@@ -527,6 +524,10 @@ impl ChewingTextService {
         ev: SystemKeyboardEvent,
     ) -> Result<bool> {
         let evt = ev.to_keyboard_event(self.keymap);
+        if matches!(&self.caret_watch, Some((watched, _)) if watched != context) {
+            // 換了文件卻沒有收到通知
+            self.leave_document();
+        }
         if self.is_predict_key(&evt) && self.is_context_mutable(context)? {
             return Ok(true);
         }
@@ -534,6 +535,7 @@ impl ChewingTextService {
         if handled {
             // 接下來的游標變動是自己造成的
             self.caret = Caret::default();
+            self.predictor.begin_key();
             self.close_predictions();
         } else {
             self.key_passed(evt.ksym);
@@ -703,6 +705,8 @@ impl ChewingTextService {
         let handled = self.keydown(context, ev)?;
         if !handled {
             self.key_passed(evt.ksym);
+        } else if !self.predictor.continues(self.is_composing()) {
+            self.forget_predictions();
         }
         Ok(handled)
     }
@@ -943,6 +947,10 @@ impl ChewingTextService {
 
     /// 送出文字之後更新預測。`text` 是轉換成簡體之前的文字，寫入的要求必須已經提出。
     fn text_sent(&mut self, context: &ITfContext, text: &str, has_text_action: bool) {
+        if !self.cfg.chewing_tsf.predict_next {
+            self.leave_document();
+            return;
+        }
         if has_text_action {
             self.forget_predictions();
             return;
@@ -954,7 +962,10 @@ impl ChewingTextService {
     /// 看得到預測，而且這個鍵用來操作預測。
     fn is_predict_key(&self, evt: &KeyboardEvent) -> bool {
         let visible = self.prediction_list.as_ref();
-        visible.is_some_and(|list| list.is_visible()) && self.predictor.handles(evt)
+        // 程式可能已經自行關閉輸入法
+        self.lang_mode.get() == LanguageMode::Chinese
+            && visible.is_some_and(|list| list.is_visible())
+            && self.predictor.handles(evt)
     }
 
     fn press_predict_key(&mut self, context: &ITfContext, evt: &KeyboardEvent) -> Result<()> {
@@ -988,10 +999,7 @@ impl ChewingTextService {
             && !editor.is_selecting()
             && editor.is_empty()
             && !editor.entering_syllable();
-        let items = if self.cfg.chewing_tsf.predict_next
-            && idle
-            && self.lang_mode.get() == LanguageMode::Chinese
-        {
+        let items = if idle && self.lang_mode.get() == LanguageMode::Chinese {
             editor.predict_next(self.predictor.context(), MAX_PREDICTIONS)
         } else {
             vec![]
@@ -1077,6 +1085,12 @@ impl ChewingTextService {
         self.close_predictions();
     }
 
+    /// 離開送出文字的文件。
+    pub(super) fn leave_document(&mut self) {
+        self.forget_predictions();
+        self.unwatch_caret();
+    }
+
     /// 送出文字之後應該在的游標位置。
     pub(super) fn watched_caret(&self) -> Option<ITfRange> {
         self.caret.try_borrow().ok()?.clone()
@@ -1090,14 +1104,14 @@ impl ChewingTextService {
         let cookie = context.cast::<ITfSource>().and_then(|source| unsafe {
             source.AdviseSink(&ITfTextEditSink::IID, &self.text_edit_sink)
         });
-        match cookie {
-            Ok(cookie) => self.caret_watch = Some((context.clone(), cookie)),
-            Err(error) => debug!("unable to watch the caret: {error}"),
+        if let Err(error) = &cookie {
+            debug!("unable to watch the caret: {error}");
         }
+        self.caret_watch = Some((context.clone(), cookie.ok()));
     }
 
     fn unwatch_caret(&mut self) {
-        if let Some((context, cookie)) = self.caret_watch.take()
+        if let Some((context, Some(cookie))) = self.caret_watch.take()
             && let Err(error) = context
                 .cast::<ITfSource>()
                 .and_then(|source| unsafe { source.UnadviseSink(cookie) })

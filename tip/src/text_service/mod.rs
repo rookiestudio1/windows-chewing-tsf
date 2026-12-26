@@ -303,7 +303,7 @@ impl TextService_Impl {
             return;
         };
         if changed {
-            ts.forget_predictions();
+            ts.leave_document();
         }
         if focus.is_none() {
             ts.on_kill_focus(prev_context);

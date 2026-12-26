@@ -32,6 +32,8 @@ pub(super) struct Predictor {
     items: Vec<String>,
     /// 按 ↓ 進入後才有反白。
     selected: Option<usize>,
+    /// 目前這個按鍵有送出文字。
+    sent: bool,
 }
 
 fn is_han(ch: char) -> bool {
@@ -41,6 +43,7 @@ fn is_han(ch: char) -> bool {
 impl Predictor {
     /// 記住送出的正體文字。
     pub(super) fn remember(&mut self, committed: &str) {
+        self.sent = true;
         self.context.push_str(committed);
         let start = self
             .context
@@ -51,6 +54,17 @@ impl Predictor {
             .last()
             .map_or(self.context.len(), |(at, _)| at);
         self.context.drain(..start);
+    }
+    /// 開始處理一個與預測無關的按鍵。
+    pub(super) fn begin_key(&mut self) {
+        self.sent = false;
+        self.close();
+    }
+    /// 按鍵處理完後，之後送出的文字是否仍然接續前文。
+    ///
+    /// 沒有送出文字又不在組字（例如取消了組字）時已經不再追蹤游標，不知道使用者會不會移到別處。
+    pub(super) fn continues(&self, composing: bool) -> bool {
+        self.sent || composing
     }
     pub(super) fn context(&self) -> &str {
         &self.context
@@ -259,7 +273,20 @@ mod tests {
     }
 
     #[test]
-    fn passed_key_forgets_context() {
+    fn cancelled_composition_does_not_continue() {
+        let mut predictor = shown();
+        predictor.begin_key();
+        assert!(predictor.items().is_empty());
+        assert!(predictor.continues(true), "正在輸入注音");
+        predictor.begin_key();
+        assert!(!predictor.continues(false), "取消了組字");
+        predictor.begin_key();
+        predictor.remember("晚");
+        assert!(predictor.continues(false), "送出了文字");
+    }
+
+    #[test]
+    fn forget_clears_everything() {
         let mut predictor = shown();
         predictor.forget();
         assert_eq!("", predictor.context());
