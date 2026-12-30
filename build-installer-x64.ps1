@@ -8,8 +8,8 @@
     1. 以 MSVC 編譯 chewing_tip.dll / tsfreg.exe（x86_64），預設也編譯 32 位元 chewing_tip.dll
        （x64 Windows 上的 32 位元程式需要它才能打中文）。
     2. 從本機 libchewing（-LibchewingDir）編譯 chewing-cli.exe（x86_64），與輸入法使用同一份 libchewing。
-    3. 從 -PreferencesDir 編譯設定程式 ChewingPreferences.exe，並從 -ComponentsDir 複製其餘外部元件
-       （chewing-editor.exe、WebView2Loader.dll）。
+    3. 從 -PreferencesDir 編譯設定程式 ChewingPreferences.exe，從 -EditorDir 編譯詞庫編輯器
+       chewing-editor.exe，並從 -ComponentsDir 複製其餘外部元件（WebView2Loader.dll）。
     4. 準備詞庫（沿用 -ComponentsDir\Dictionary，沒有就從 nix\libchewing-data.nix 記載的網址下載並驗證雜湊）。
     5. 從版本控制中的 installer\windows-chewing-tsf.wxs 產生只含 x64 的 wxs，用 wix 打包。
 
@@ -19,7 +19,7 @@
   不打包 32 位元 chewing_tip.dll（32 位元程式將無法使用新酷音）。
 
 .PARAMETER SkipBuild
-  不重新編譯，直接使用 target 目錄中現有的 release 產物（含 libchewing 的 chewing-cli.exe 與設定程式）。
+  不重新編譯，直接使用 target 目錄中現有的 release 產物（含 libchewing 的 chewing-cli.exe、設定程式與詞庫編輯器）。
 
 .PARAMETER LibchewingDir
   本機 libchewing 原始碼目錄，預設為 ..\libchewing（與 Cargo.toml 的 path 依賴相同）。
@@ -27,6 +27,10 @@
 .PARAMETER PreferencesDir
   設定程式 windows-chewing-preferences 的原始碼目錄，預設為 ..\windows-chewing-preferences。
   目錄不存在時改用 -ComponentsDir 內的 ChewingPreferences.exe。
+
+.PARAMETER EditorDir
+  詞庫編輯器 windows-chewing-editor 的原始碼目錄，預設為 ..\windows-chewing-editor。
+  目錄不存在時改用 -ComponentsDir 內的 chewing-editor.exe。
 
 .PARAMETER UpdateVersion
   依 git 紀錄重新產生版本檔（同 nix\version.sh，但保證比目前的版本檔新），會修改版本控制中的
@@ -55,7 +59,8 @@ param(
   [string]$ComponentsDir,
   [string]$OutputDir,
   [string]$LibchewingDir,
-  [string]$PreferencesDir
+  [string]$PreferencesDir,
+  [string]$EditorDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +81,9 @@ if (-not (Test-Path $LibchewingManifest)) {
 if (-not $PreferencesDir) { $PreferencesDir = Join-Path $Root '..\windows-chewing-preferences' }
 $PreferencesDir = [IO.Path]::GetFullPath($PreferencesDir)
 $BuildPreferences = Test-Path (Join-Path $PreferencesDir 'src-tauri\Cargo.toml')
+if (-not $EditorDir) { $EditorDir = Join-Path $Root '..\windows-chewing-editor' }
+$EditorDir = [IO.Path]::GetFullPath($EditorDir)
+$BuildEditor = Test-Path (Join-Path $EditorDir 'src-tauri\Cargo.toml')
 $OriginalRustFlags = $env:RUSTFLAGS
 
 $X64Target = 'x86_64-pc-windows-msvc'
@@ -94,6 +102,26 @@ function Invoke-Native {
 
 function Write-Step([string]$Message) {
   Write-Host "`n=== $Message ===" -ForegroundColor Cyan
+}
+
+# 編譯 Tauri 程式（設定程式與詞庫編輯器），回傳執行檔的路徑
+function Build-TauriApp([string]$Dir, [string]$ExeName) {
+  $exe = Join-Path $Dir "src-tauri\target\release\$ExeName"
+  if (-not $SkipBuild) {
+    # 前面為了靜態連結 CRT 改過 RUSTFLAGS，這些程式維持原本的編譯方式
+    $env:RUSTFLAGS = $OriginalRustFlags
+    Push-Location $Dir
+    try {
+      Invoke-Native $npm.Source @('ci') | Out-Host
+      Invoke-Native $npm.Source @('run', 'tauri', 'build', '--', '--no-bundle') | Out-Host
+    } finally {
+      Pop-Location
+    }
+  }
+  if (-not (Test-Path $exe)) {
+    throw "找不到 $exe（請先不加 -SkipBuild 執行一次）"
+  }
+  return $exe
 }
 
 # 依 git 紀錄產生版本字串（對應 nix\version.sh）
@@ -226,15 +254,21 @@ if (-not (Test-Path $wixExe)) {
 }
 Write-Host "wix：$wixExe"
 
-$externals = @('chewing-editor.exe', 'WebView2Loader.dll')
+$externals = @('WebView2Loader.dll')
 # 官方 Node.js 提供 npm.cmd，部分版本管理工具只提供 npm.exe
 $npm = Get-Command npm.cmd, npm.exe -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $BuildPreferences) {
   $externals += 'ChewingPreferences.exe'
   Write-Warning "找不到設定程式原始碼：$PreferencesDir，改用 $ComponentsDir 內的版本"
   Write-Warning '這個版本的設定程式可能仍有「模式」選單，但輸入法固定使用即時候選'
-} elseif (-not $SkipBuild -and -not $npm) {
-  throw '找不到 npm，無法編譯設定程式'
+}
+if (-not $BuildEditor) {
+  $externals += 'chewing-editor.exe'
+  Write-Warning "找不到詞庫編輯器原始碼：$EditorDir，改用 $ComponentsDir 內的版本"
+  Write-Warning '這個版本若比已經安裝的舊，升級後編輯器會消失'
+}
+if (($BuildPreferences -or $BuildEditor) -and -not $SkipBuild -and -not $npm) {
+  throw '找不到 npm，無法編譯設定程式與詞庫編輯器'
 }
 $missing = $externals | Where-Object { -not (Test-Path (Join-Path $ComponentsDir $_)) }
 if ($missing) {
@@ -277,21 +311,13 @@ Write-Host "chewing-cli：$cli（$((& $cli --version).Trim())）"
 
 if ($BuildPreferences) {
   Write-Step '準備設定程式'
-  $preferences = Join-Path $PreferencesDir 'src-tauri\target\release\ChewingPreferences.exe'
-  if (-not $SkipBuild) {
-    # 上面為了靜態連結 CRT 改過 RUSTFLAGS，設定程式維持原本的編譯方式
-    $env:RUSTFLAGS = $OriginalRustFlags
-    Push-Location $PreferencesDir
-    try {
-      Invoke-Native $npm.Source @('ci')
-      Invoke-Native $npm.Source @('run', 'tauri', 'build', '--', '--no-bundle')
-    } finally {
-      Pop-Location
-    }
-  }
-  if (-not (Test-Path $preferences)) {
-    throw "找不到設定程式：$preferences（請先不加 -SkipBuild 執行一次）"
-  }
+  $preferences = Build-TauriApp $PreferencesDir 'ChewingPreferences.exe'
+}
+if ($BuildEditor) {
+  # 每次都從原始碼編譯。沿用舊檔可能比已經安裝的版本舊，Windows Installer 會略過舊檔，
+  # 再隨著舊產品移除新檔，升級後編輯器就消失了
+  Write-Step '準備詞庫編輯器'
+  $editor = Build-TauriApp $EditorDir 'chewing-editor.exe'
 }
 
 Write-Step '建立暫存目錄'
@@ -321,6 +347,7 @@ Copy-Item $cli $Stage
 Copy-Item (Join-Path $Root 'tip\rc\im.chewing.Chewing.ico') (Join-Path $Stage 'chewing.ico')
 foreach ($f in $externals) { Copy-Item (Join-Path $ComponentsDir $f) $Stage }
 if ($BuildPreferences) { Copy-Item $preferences $Stage }
+if ($BuildEditor) { Copy-Item $editor $Stage }
 
 $dictSrc = Join-Path $ComponentsDir 'Dictionary'
 $dictDest = Join-Path $Stage 'Dictionary'
