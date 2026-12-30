@@ -4,7 +4,10 @@
 //! 由編輯器的狀態產生組字區的內容。
 
 use chewing::editor::{ConversionEngineKind, Editor, EditorOptions, InstantView};
-use chewing::input::{KeyState, KeyboardEvent};
+use chewing::input::{
+    KeyState, KeyboardEvent,
+    keysym::{SYM_LEFT, SYM_RIGHT},
+};
 use chewing_tip_core::config::ChewingTsfConfig;
 use zhconv::{Variant, zhconv};
 
@@ -20,6 +23,18 @@ pub(super) fn keeps_shift_letter(editor: &Editor, evt: &KeyboardEvent) -> bool {
         && evt.ksym.is_atoz()
         && !editor.is_selecting()
         && editor.accepts_english_letters()
+}
+
+/// 是否為修改句子中間的按鍵。只在即時候選模式有內容時由編輯器處理，其他時候屬於應用程式。
+pub(super) fn is_edit_key(editor: &Editor, evt: &KeyboardEvent) -> bool {
+    evt.is_state_on(KeyState::Control)
+        && !evt.is_state_on(KeyState::Shift)
+        && !evt.is_state_on(KeyState::Alt)
+        && matches!(evt.ksym, SYM_LEFT | SYM_RIGHT)
+        && !editor.is_selecting()
+        && editor
+            .instant_view()
+            .is_some_and(|view| !view.preedit.is_empty())
 }
 
 /// 設定與鍵盤對應的轉換引擎。
@@ -140,13 +155,13 @@ mod tests {
     use chewing::{
         dictionary::StringTable,
         editor::{
-            ConversionEngineKind, Editor, EditorBuilder, EditorOptions,
+            ConversionEngineKind, Editor, EditorBuilder, EditorOptions, SymbolSelector,
             zhuyin_layout::KeyboardLayoutCompat,
         },
         input::{
             KeyboardEvent,
             keymap::{QWERTY_MAP, map_ascii},
-            keysym::{Keysym, SYM_LEFT, SYM_RETURN, SYM_RIGHT},
+            keysym::{Keysym, SYM_LEFT, SYM_RETURN, SYM_RIGHT, SYM_UP},
         },
         user::UserDict,
         zhuyin::Syllable,
@@ -155,8 +170,8 @@ mod tests {
 
     use super::super::chewing::syl_editor_from_kbtype;
     use super::{
-        apply_layout_options, engine_kind, interrupted_text, keeps_shift_letter, render_preedit,
-        utf16_len,
+        apply_layout_options, engine_kind, interrupted_text, is_edit_key, keeps_shift_letter,
+        render_preedit, utf16_len,
     };
 
     const WORDS: &[(&str, &str)] = &[
@@ -182,6 +197,7 @@ mod tests {
         let mut editor = EditorBuilder::new()
             .string_table(string_table)
             .user_dict(dict)
+            .symbol_selector(SymbolSelector::new("…\n※\n".as_bytes()).unwrap())
             .build();
         editor.set_editor_options(|opt| {
             opt.instant_candidates = instant;
@@ -369,5 +385,40 @@ mod tests {
         english
             .set_editor_options(|opt| opt.language_mode = chewing::editor::LanguageMode::English);
         assert!(!keeps_shift_letter(&english, &shift_c));
+    }
+
+    #[test]
+    fn ctrl_arrows_go_to_editor_while_composing() {
+        let key = |ksym| KeyboardEvent::builder().ksym(ksym).control().build();
+        let mut ed = editor(true);
+        assert!(!is_edit_key(&ed, &key(SYM_LEFT)));
+        type_keys(&mut ed, "5eb");
+        assert!(is_edit_key(&ed, &key(SYM_LEFT)));
+        assert!(is_edit_key(&ed, &key(SYM_RIGHT)));
+        assert!(!is_edit_key(&ed, &key(SYM_UP)));
+        assert!(!is_edit_key(&ed, &key(Keysym::from('c'))));
+        let new = KeyboardEvent::builder;
+        assert!(!is_edit_key(&ed, &new().ksym(SYM_LEFT).build()));
+        assert!(!is_edit_key(
+            &ed,
+            &new().ksym(SYM_LEFT).control().shift().build()
+        ));
+        assert!(!is_edit_key(
+            &ed,
+            &new().ksym(SYM_LEFT).control().alt_if(true).build()
+        ));
+
+        let mut normal = editor(false);
+        type_keys(&mut normal, "5eb");
+        assert!(!is_edit_key(&normal, &key(SYM_LEFT)));
+    }
+
+    #[test]
+    fn ctrl_arrows_are_not_taken_while_selecting_symbols() {
+        let mut ed = editor(true);
+        type_keys(&mut ed, "5eb`");
+        assert!(ed.is_selecting());
+        let left = KeyboardEvent::builder().ksym(SYM_LEFT).control().build();
+        assert!(!is_edit_key(&ed, &left));
     }
 }

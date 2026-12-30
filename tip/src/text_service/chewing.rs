@@ -65,7 +65,8 @@ use super::lang_bar::LangBarButton;
 use super::menu::Menu;
 use super::predictor::{MAX_PREDICTIONS, PredictKey, Predictor};
 use super::preedit::{
-    apply_layout_options, engine_kind, interrupted_text, keeps_shift_letter, render_preedit,
+    apply_layout_options, engine_kind, interrupted_text, is_edit_key, keeps_shift_letter,
+    render_preedit,
 };
 use super::resources::*;
 use super::shared_mode::{self, SHARED_LANG_MODE};
@@ -632,6 +633,9 @@ impl ChewingTextService {
             return Ok(false);
         }
         if evt.is_state_on(KeyState::Control) {
+            if is_edit_key(&self.chewing_editor, &evt) {
+                return Ok(true);
+            }
             // bypass IME. This might be a shortcut key used in the application
             if self.is_composing() && evt.ksym.is_digit() {
                 // need to handle userphrase
