@@ -8,7 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - tip: list words that may come next after Chinese text is sent. Press Down to
   enter the list and Enter to add a word. Turn off "預測下個字" in the preferences
-  program to disable it.
+  program to disable it. Punctuation such as "？" is listed first after words
+  that usually end a sentence, such as "嗎".
 - tip: press Ctrl+Left or Ctrl+Right in the "instant candidates" mode to move
   through the sentence and replace a word in the middle.
 
