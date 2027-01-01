@@ -44,7 +44,7 @@ jobs:
       preferences: ${{ steps.refs.outputs.preferences }}
       editor: ${{ steps.refs.outputs.editor }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - id: refs
         shell: bash
         env:
@@ -66,10 +66,10 @@ jobs:
     needs: sources
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: windows-chewing-tsf
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/libchewing
           ref: ${{ needs.sources.outputs.libchewing }}
@@ -104,7 +104,7 @@ jobs:
     needs: sources
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/libchewing
           ref: ${{ needs.sources.outputs.libchewing }}
@@ -134,20 +134,20 @@ jobs:
     needs: sources
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: windows-chewing-tsf
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/libchewing
           ref: ${{ needs.sources.outputs.libchewing }}
           path: libchewing
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/windows-chewing-preferences
           ref: ${{ needs.sources.outputs.preferences }}
           path: windows-chewing-preferences
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -190,7 +190,7 @@ jobs:
           git -C editor fetch --quiet --depth 1 https://codeberg.org/chewing/windows-chewing-editor.git $env:REVISION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C editor checkout --quiet FETCH_HEAD
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -226,15 +226,15 @@ jobs:
     needs: [sources, tip, cli, preferences, editor]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: windows-chewing-tsf
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/libchewing
           ref: ${{ needs.sources.outputs.libchewing }}
           path: libchewing
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.repository_owner }}/windows-chewing-preferences
           ref: ${{ needs.sources.outputs.preferences }}
